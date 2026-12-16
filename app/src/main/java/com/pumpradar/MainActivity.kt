@@ -189,15 +189,19 @@ private class MarketScanner(
                 if (minuteCandles.size >= 2) {
                     val previous = minuteCandles[minuteCandles.size - 2]
                     val current = minuteCandles.last()
-                    val greenCount = minuteCandles.takeLast(2).count { it.close > it.open }
-                    val candleMove = (current.close / previous.open - 1.0) * 100.0
                     val volumeGrowing = current.quote >= previous.quote * 0.8 || current.trades >= previous.trades
-                    val lastFive = minuteCandles.takeLast(5)
-                    val fiveMinuteMove = if (lastFive.isNotEmpty()) (lastFive.last().close / lastFive.first().open - 1.0) * 100.0 else 0.0
-                    val fiveGreen = lastFive.size == 5 && lastFive.all { it.close > it.open }
-                    if (fiveGreen && fiveMinuteMove in 0.0..5.0 && current.close > previous.close && volumeGrowing) {
-                        val candleScore = (55 + (fiveMinuteMove * 12).toInt() + if (volumeGrowing) 10 else 0).coerceIn(0, 100)
-                        foundRising.add(Signal(symbol, t.optString("c"), dayChange, dayVolume, 0L, current.quote, fiveMinuteMove, candleScore, fiveMinuteMove, 5, candleScore))
+                    // Count consecutive green one-minute candles ending with the latest candle.
+                    var greenStreak = 0
+                    for (candle in minuteCandles.asReversed()) {
+                        if (candle.close > candle.open) greenStreak++ else break
+                    }
+                    if (greenStreak >= 3) {
+                        val streakStart = minuteCandles[minuteCandles.size - greenStreak]
+                        val streakMove = (current.close / streakStart.open - 1.0) * 100.0
+                        if (streakMove > 0.0 && current.close > previous.close && volumeGrowing) {
+                            val candleScore = (55 + (streakMove * 8).toInt() + if (volumeGrowing) 10 else 0).coerceIn(0, 100)
+                            foundRising.add(Signal(symbol, t.optString("c"), dayChange, dayVolume, 0L, current.quote, streakMove, candleScore, streakMove, greenStreak, candleScore))
+                        }
                     }
                 }
 
@@ -411,7 +415,7 @@ fun PumpRadarScreen() {
                                 Text(s.symbol, color = Color.White)
                                 Text("Рост ${String.format(Locale.US, "%+.2f", s.candleMove)}%", color = Color(0xFF35D07F))
                             }
-                            Text("Подтверждение: 5 зелёных минутных свечей подряд • рост за 5 минут ${String.format(Locale.US, "%+.2f", s.candleMove)}% • оценка ${s.candleScore}/100", color = Color.LightGray, fontSize = 11.sp)
+                            Text("Подтверждение: ${s.greenCandles} зелёных минутных свечей подряд • рост за серию ${String.format(Locale.US, "%+.2f", s.candleMove)}% • оценка ${s.candleScore}/100", color = Color.LightGray, fontSize = 11.sp)
                             Text("Оборот 24ч: ${String.format(Locale.US, "%,.0f", s.dayVolume)} USDT. Проверь спред и стакан.", color = Color.Gray, fontSize = 10.sp)
                         }
                     }
@@ -424,7 +428,7 @@ fun PumpRadarScreen() {
                 Text("Отправить тест в Telegram")
             }
             if (telegramStatus.isNotBlank()) Text(telegramStatus, color = Color(0xFFFFC66D), fontSize = 10.sp)
-            Text("Списки обновляются раз в минуту. В ранние кандидаты попадают пары с ростом за 24ч от +5%. В разделе «Начали расти» нужны 5 зелёных минутных свечей подряд, а рост за 5 минут не должен превышать 5%. Это фильтры активности, не гарантия дальнейшего роста. Приложение должно оставаться открытым.", color = Color(0xFFFFC66D), fontSize = 10.sp)
+            Text("Списки обновляются раз в минуту. В ранние кандидаты попадают пары с ростом за 24ч от +5%. В разделе «Начали расти» нужны минимум 3 зелёные минутные свечи подряд; монеты с ростом +5% и выше также показываются. Это фильтры активности, не гарантия дальнейшего роста. Приложение должно оставаться открытым.", color = Color(0xFFFFC66D), fontSize = 10.sp)
         }
     }
 }
