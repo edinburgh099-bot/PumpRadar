@@ -111,11 +111,11 @@ private fun analyseKlines(symbol: String, price: String, dayChange: Double, dayV
     if (upperWick > 0.65) score -= 15
     if (move > 5.0) score -= 10
     score = score.coerceIn(0, 100)
-    val reasons = "Объём x\${String.format(Locale.US, "%.1f", ratio)} • рост 3м \${String.format(Locale.US, "%+.2f", move)}% • покупки \${String.format(Locale.US, "%.0f", buyRatio * 100)}% • спред \${String.format(Locale.US, "%.2f", spread)}%"
+    val reasons = "Объём x${String.format(Locale.US, "%.1f", ratio)} • рост 3м ${String.format(Locale.US, "%+.2f", move)}% • покупки ${String.format(Locale.US, "%.0f", buyRatio * 100)}% • спред ${String.format(Locale.US, "%.2f", spread)}%"
     return Signal(symbol, price, dayChange, dayVolume, trades, score, ratio, move, buyRatio, spread, reasons)
 }
 
-private fun scanMarket(): List<Signal> {
+private suspend fun scanMarket(): List<Signal> {
     val tickers = JSONArray(getText("https://api.binance.com/api/v3/ticker/24hr"))
     val eligible = mutableListOf<JSONObject>()
     for (i in 0 until tickers.length()) {
@@ -169,7 +169,7 @@ fun PumpRadarScreen() {
         scope.launch {
             try {
                 withContext(Dispatchers.IO) {
-                    val body = "chat_id=\${URLEncoder.encode(chatId, "UTF-8")}&text=\${URLEncoder.encode(message, "UTF-8")}"
+                    val body = "chat_id=${URLEncoder.encode(chatId, "UTF-8")}&text=${URLEncoder.encode(message, "UTF-8")}"
                     val c = URL("https://api.telegram.org/bot$token/sendMessage").openConnection() as HttpURLConnection
                     c.connectTimeout = 8000
                     c.readTimeout = 8000
@@ -183,7 +183,7 @@ fun PumpRadarScreen() {
                 }
                 if (showStatus) status = "Тестовое сообщение отправлено в Telegram."
             } catch (e: Exception) {
-                if (showStatus) status = "Ошибка Telegram: \${e.message}"
+                if (showStatus) status = "Ошибка Telegram: ${e.message}"
             }
         }
     }
@@ -197,17 +197,17 @@ fun PumpRadarScreen() {
                 val result = withContext(Dispatchers.IO) { scanMarket() }
                 signals = result
                 val strong = result.filter { it.score >= 75 && it.volumeRatio >= 2.0 && it.move3m in 0.35..4.5 && it.buyPressure >= 0.54 && it.spread <= 0.25 }
-                status = "Проверено до 25 ликвидных пар. Кандидатов: \${result.count { it.score >= 55 }}, сильных сигналов: \${strong.size}."
+                status = "Проверено до 25 ликвидных пар. Кандидатов: ${result.count { it.score >= 55 }}, сильных сигналов: ${strong.size}."
                 val now = System.currentTimeMillis()
                 strong.forEach { s ->
                     val last = sent[s.symbol] ?: 0L
                     if (now - last > 30 * 60 * 1000L) {
-                        sendTelegram("🚨 PumpRadar: сильный ранний сигнал\n\${s.symbol}\nОценка: \${s.score}/100\n\${s.reasons}\nЦена: \${s.price} USDT\nЭто сигнал для проверки, не гарантия пампа.", false)
+                        sendTelegram("🚨 PumpRadar: сильный ранний сигнал\n${s.symbol}\nОценка: ${s.score}/100\n${s.reasons}\nЦена: ${s.price} USDT\nЭто сигнал для проверки, не гарантия пампа.", false)
                         sent[s.symbol] = now
                     }
                 }
             } catch (e: Exception) {
-                status = "Ошибка сканирования: \${e.message ?: "проверьте интернет"}"
+                status = "Ошибка сканирования: ${e.message ?: "проверьте интернет"}"
             } finally { loading = false }
         }
     }
@@ -243,12 +243,12 @@ fun PumpRadarScreen() {
                         Column(Modifier.fillMaxWidth().padding(11.dp)) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(s.symbol, color = Color.White)
-                                Text("\${s.score}/100 • \${if (s.score >= 75) "СИЛЬНЫЙ" else if (s.score >= 55) "НАБЛЮДАТЬ" else "СЛАБЫЙ"}",
+                                Text("${s.score}/100 • ${if (s.score >= 75) "СИЛЬНЫЙ" else if (s.score >= 55) "НАБЛЮДАТЬ" else "СЛАБЫЙ"}",
                                     color = if (s.score >= 75) Color(0xFF35D07F) else if (s.score >= 55) Color(0xFFFFC66D) else Color.Gray)
                             }
-                            Text("Цена: \${s.price} USDT • 24ч: \${String.format(Locale.US, "%+.2f", s.dayChange)}%", color = Color.LightGray, fontSize = 11.sp)
+                            Text("Цена: ${s.price} USDT • 24ч: ${String.format(Locale.US, "%+.2f", s.dayChange)}%", color = Color.LightGray, fontSize = 11.sp)
                             Text(s.reasons, color = Color(0xFFB9C7D5), fontSize = 10.sp)
-                            Text("Объём 24ч: \${String.format(Locale.US, "%,.0f", s.dayVolume)} USDT • сделок: \${s.trades}", color = Color.Gray, fontSize = 10.sp)
+                            Text("Объём 24ч: ${String.format(Locale.US, "%,.0f", s.dayVolume)} USDT • сделок: ${s.trades}", color = Color.Gray, fontSize = 10.sp)
                         }
                     }
                 }
