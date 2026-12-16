@@ -156,7 +156,12 @@ private class MarketScanner(
                 val dayVolume = t.optDouble("q")
                 val dayTrades = t.optLong("n")
                 val dayChange = t.optDouble("P")
-                // Do not require a +5% daily move: that would hide early setups.
+                // Keep only coins already up at least 3% over the last 24 hours.
+                // Remove an existing candidate immediately if it falls below the threshold.
+                if (dayChange < 3.0) {
+                    candidateTracks.remove(symbol)
+                    continue
+                }
                 // Keep a basic liquidity floor to avoid the thinnest markets.
                 if (dayVolume < 100_000.0 || dayTrades < 100) continue
                 liquidPairs++
