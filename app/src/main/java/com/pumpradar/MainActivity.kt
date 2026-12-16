@@ -195,7 +195,7 @@ private class MarketScanner(
                     val lastFive = minuteCandles.takeLast(5)
                     val fiveMinuteMove = if (lastFive.isNotEmpty()) (lastFive.last().close / lastFive.first().open - 1.0) * 100.0 else 0.0
                     val fiveGreen = lastFive.size == 5 && lastFive.all { it.close > it.open }
-                    if (fiveGreen && fiveMinuteMove > 0.0 && current.close > previous.close && volumeGrowing) {
+                    if (fiveGreen && fiveMinuteMove in 0.0..5.0 && current.close > previous.close && volumeGrowing) {
                         val candleScore = (55 + (fiveMinuteMove * 12).toInt() + if (volumeGrowing) 10 else 0).coerceIn(0, 100)
                         foundRising.add(Signal(symbol, t.optString("c"), dayChange, dayVolume, 0L, current.quote, fiveMinuteMove, candleScore, fiveMinuteMove, 5, candleScore))
                     }
@@ -376,7 +376,7 @@ fun PumpRadarScreen() {
     )) {
         Column(Modifier.fillMaxSize().background(Color(0xFF0B1118)).padding(14.dp)) {
             Text("PUMP RADAR", fontSize = 26.sp, color = Color(0xFF35D07F))
-            Text("0.4 • Binance Spot • обновление списков раз в минуту", color = Color.LightGray, fontSize = 12.sp)
+            Text("0.5 • Binance Spot • обновление списков раз в минуту", color = Color.LightGray, fontSize = 12.sp)
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(if (autoScan) "Мониторинг рынка включён" else "Мониторинг выключен", color = Color.LightGray, fontSize = 12.sp)
@@ -424,7 +424,7 @@ fun PumpRadarScreen() {
                 Text("Отправить тест в Telegram")
             }
             if (telegramStatus.isNotBlank()) Text(telegramStatus, color = Color(0xFFFFC66D), fontSize = 10.sp)
-            Text("Списки обновляются раз в минуту. В ранние кандидаты попадают пары с ростом за 24ч от +5%. В разделе «Начали расти» нужны 5 зелёных минутных свечей подряд. Это фильтры активности, не гарантия дальнейшего роста. Приложение должно оставаться открытым.", color = Color(0xFFFFC66D), fontSize = 10.sp)
+            Text("Списки обновляются раз в минуту. В ранние кандидаты попадают пары с ростом за 24ч от +5%. В разделе «Начали расти» нужны 5 зелёных минутных свечей подряд, а рост за 5 минут не должен превышать 5%. Это фильтры активности, не гарантия дальнейшего роста. Приложение должно оставаться открытым.", color = Color(0xFFFFC66D), fontSize = 10.sp)
         }
     }
 }
