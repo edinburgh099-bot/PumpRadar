@@ -42,10 +42,14 @@ data class Signal(
     val trades5s: Long,
     val quote5s: Double,
     val move5s: Double,
-    val score: Int
+    val score: Int,
+    val candleMove: Double = 0.0,
+    val greenCandles: Int = 0,
+    val candleScore: Int = 0
 )
 
 private data class Sample(val time: Long, val price: Double, val quote: Double, val trades: Long)
+private data class MinuteCandle(val open: Double, val close: Double, val quote: Double, val trades: Long)
 private data class CandidateTrack(var signal: Signal, var hits: Int, var lastSeen: Long)
 
 class MainActivity : ComponentActivity() {
@@ -56,7 +60,7 @@ class MainActivity : ComponentActivity() {
 }
 
 private class MarketScanner(
-    private val onUpdate: (List<Signal>, Int) -> Unit,
+    private val onUpdate: (List<Signal>, List<Signal>, Int) -> Unit,
     private val onStatus: (String) -> Unit
 ) {
     private val main = Handler(Looper.getMainLooper())
@@ -139,6 +143,7 @@ private class MarketScanner(
             receivedFrames++
             val now = System.currentTimeMillis()
             val found = ArrayList<Signal>()
+            val foundRising = ArrayList<Signal>()
             var usdtPairs = 0
             var liquidPairs = 0
             for (i in 0 until arr.length()) {
@@ -169,8 +174,28 @@ private class MarketScanner(
                     queue.removeLast()
                     queue.addLast(Sample(now, price, quote, trades))
                 }
-                while (queue.isNotEmpty() && now - queue.peekFirst().time > 18_000L) queue.removeFirst()
+                while (queue.isNotEmpty() && now - queue.peekFirst().time > 240_000L) queue.removeFirst()
                 if (queue.size < 5) continue
+
+                // Approximate one-minute candles from the live Binance ticker stream.
+                val minuteCandles = queue.groupBy { it.time / 60_000L }.toSortedMap().values.map { bucket ->
+                    val firstSample = bucket.first()
+                    val lastSample = bucket.last()
+                    MinuteCandle(firstSample.price, lastSample.price,
+                        (lastSample.quote - firstSample.quote).coerceAtLeast(0.0),
+                        (lastSample.trades - firstSample.trades).coerceAtLeast(0L))
+                }
+                if (minuteCandles.size >= 2) {
+                    val previous = minuteCandles[minuteCandles.size - 2]
+                    val current = minuteCandles.last()
+                    val greenCount = minuteCandles.takeLast(2).count { it.close > it.open }
+                    val candleMove = (current.close / previous.open - 1.0) * 100.0
+                    val volumeGrowing = current.quote >= previous.quote * 0.8 || current.trades >= previous.trades
+                    if (greenCount == 2 && current.close > previous.close && candleMove in 0.15..2.0 && volumeGrowing) {
+                        val candleScore = (55 + (candleMove * 12).toInt() + if (volumeGrowing) 10 else 0).coerceIn(0, 100)
+                        foundRising.add(Signal(symbol, t.optString("c"), dayChange, dayVolume, 0L, current.quote, candleMove, candleScore, candleMove, greenCount, candleScore))
+                    }
+                }
 
                 val first = queue.firstOrNull { now - it.time >= 4_500L } ?: continue
                 val quoteDelta = (quote - first.quote).coerceAtLeast(0.0)
@@ -227,10 +252,13 @@ private class MarketScanner(
                 val result = candidateTracks.values
                     .filter { it.hits >= 3 && it.signal.score >= 68 }
                     .sortedWith(compareByDescending<CandidateTrack> { it.signal.score }.thenByDescending { it.hits })
-                    .take(15)
+                    .take(10)
                     .map { it.signal }
+                val risingResult = foundRising.distinctBy { it.symbol }
+                    .sortedWith(compareByDescending<Signal> { it.candleScore }.thenByDescending { it.candleMove })
+                    .take(10)
                 main.post {
-                    onUpdate(result, liquidPairs)
+                    onUpdate(result, risingResult, liquidPairs)
                     onStatus("Данные Binance получены • пар в потоке: ${arr.length()} • USDT: $usdtPairs • ликвидных: $liquidPairs • кадров: $receivedFrames")
                 }
             }
@@ -274,6 +302,7 @@ private fun sendTelegram(token: String, chatId: String, message: String): String
 fun PumpRadarScreen() {
     val scope = rememberCoroutineScope()
     var signals by remember { mutableStateOf<List<Signal>>(emptyList()) }
+    var risingSignals by remember { mutableStateOf<List<Signal>>(emptyList()) }
     var status by remember { mutableStateOf("Запускаем потоковый сканер…") }
     var token by remember { mutableStateOf("") }
     var chatId by remember { mutableStateOf("") }
@@ -304,8 +333,9 @@ fun PumpRadarScreen() {
 
     DisposableEffect(autoScan) {
         val scanner = MarketScanner(
-            onUpdate = { list, count ->
+            onUpdate = { list, risingList, count ->
                 signals = list
+                risingSignals = risingList
                 tracked = count
                 val now = System.currentTimeMillis()
                 list.filter { it.score >= 68 }.forEach { s ->
@@ -345,7 +375,7 @@ fun PumpRadarScreen() {
             Text(status, color = Color(0xFFB9C7D5), fontSize = 11.sp)
             Text("Отслеживается пар: $tracked • кандидатов: ${signals.size}", color = Color(0xFF35D07F), fontSize = 11.sp)
             Spacer(Modifier.height(8.dp))
-            Text("Ранние сигналы до пампа", color = Color.White, fontSize = 17.sp)
+            Text("Ранние кандидаты • до 10 монет", color = Color.White, fontSize = 17.sp)
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 items(signals, key = { it.symbol }) { s ->
                     Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF151F2B)), shape = RoundedCornerShape(12.dp)) {
@@ -357,6 +387,22 @@ fun PumpRadarScreen() {
                             Text("Цена: ${s.price} USDT • 24ч: ${String.format(Locale.US, "%+.2f", s.dayChange)}%", color = Color.LightGray, fontSize = 11.sp)
                             Text("За ~5 сек: +${String.format(Locale.US, "%.0f", s.quote5s)} USDT оборота • ${s.trades5s} сделок • цена ${String.format(Locale.US, "%+.2f", s.move5s)}%", color = Color(0xFFB9C7D5), fontSize = 11.sp)
                             Text("Оборот 24ч: ${String.format(Locale.US, "%,.0f", s.dayVolume)} USDT. Проверь стакан, спред и новости.", color = Color.Gray, fontSize = 10.sp)
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text("Начали расти • до 10 монет", color = Color(0xFF35D07F), fontSize = 17.sp)
+            LazyColumn(Modifier.weight(0.8f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                items(risingSignals, key = { "rise_" + it.symbol }) { s ->
+                    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF183126)), shape = RoundedCornerShape(12.dp)) {
+                        Column(Modifier.fillMaxWidth().padding(10.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(s.symbol, color = Color.White)
+                                Text("Рост ${String.format(Locale.US, "%+.2f", s.candleMove)}%", color = Color(0xFF35D07F))
+                            }
+                            Text("Подтверждение: ${s.greenCandles} зелёные минутные свечи • оценка ${s.candleScore}/100", color = Color.LightGray, fontSize = 11.sp)
+                            Text("Оборот 24ч: ${String.format(Locale.US, "%,.0f", s.dayVolume)} USDT. Проверь спред и стакан.", color = Color.Gray, fontSize = 10.sp)
                         }
                     }
                 }
