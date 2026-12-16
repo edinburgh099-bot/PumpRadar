@@ -14,6 +14,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
@@ -303,12 +304,17 @@ private fun sendTelegram(token: String, chatId: String, message: String): String
 
 @Composable
 fun PumpRadarScreen() {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("pumpradar_settings", 0) }
     val scope = rememberCoroutineScope()
     var signals by remember { mutableStateOf<List<Signal>>(emptyList()) }
     var risingSignals by remember { mutableStateOf<List<Signal>>(emptyList()) }
     var status by remember { mutableStateOf("Запускаем потоковый сканер…") }
-    var token by remember { mutableStateOf("") }
-    var chatId by remember { mutableStateOf("") }
+    var token by remember { mutableStateOf(prefs.getString("bot_token", "") ?: "") }
+    var chatId by remember { mutableStateOf(prefs.getString("chat_id", "") ?: "") }
+    LaunchedEffect(token, chatId) {
+        prefs.edit().putString("bot_token", token.trim()).putString("chat_id", chatId.trim()).apply()
+    }
     var tracked by remember { mutableIntStateOf(0) }
     var telegramStatus by remember { mutableStateOf("") }
     var autoScan by remember { mutableStateOf(true) }
@@ -417,7 +423,7 @@ fun PumpRadarScreen() {
                 Text("Отправить тест в Telegram")
             }
             if (telegramStatus.isNotBlank()) Text(telegramStatus, color = Color(0xFFFFC66D), fontSize = 10.sp)
-            Text("Списки обновляются раз в минуту. В ранние кандидаты попадают пары с ростом за 24ч от +5%. В разделе «Начали расти» нужны 5 зелёных минутных свечей подряд. Это фильтры активности, не гарантия дальнейшего роста. Приложение должно оставаться открытым."), color = Color(0xFFFFC66D), fontSize = 10.sp)
+            Text("Списки обновляются раз в минуту. В ранние кандидаты попадают пары с ростом за 24ч от +5%. В разделе «Начали расти» нужны 5 зелёных минутных свечей подряд. Это фильтры активности, не гарантия дальнейшего роста. Приложение должно оставаться открытым.", color = Color(0xFFFFC66D), fontSize = 10.sp)
         }
     }
 }
