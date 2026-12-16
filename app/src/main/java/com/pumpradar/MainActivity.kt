@@ -171,24 +171,29 @@ private class MarketScanner(
                 val quoteDelta = (quote - first.quote).coerceAtLeast(0.0)
                 val tradeDelta = (trades - first.trades).coerceAtLeast(0L)
                 val move = (price / first.price - 1.0) * 100.0
-                if ((quoteDelta < 2_000.0 && tradeDelta < 5L && move < 0.03) || move > 3.0 || move < -0.5) continue
+                // Early-warning mode: activity must rise while price remains mostly flat.
+                // Exclude coins that have already made a sharp move.
+                if ((quoteDelta < 2_000.0 && tradeDelta < 5L) || move !in -0.20..0.35) continue
 
                 var score = 0
                 score += when {
                     quoteDelta >= 50_000 -> 35
-                    quoteDelta >= 20_000 -> 28
-                    quoteDelta >= 5_000 -> 20
-                    else -> 12
-                }
-                score += when {
-                    tradeDelta >= 50 -> 30
-                    tradeDelta >= 25 -> 24
-                    tradeDelta >= 10 -> 18
+                    quoteDelta >= 20_000 -> 30
+                    quoteDelta >= 8_000 -> 25
+                    quoteDelta >= 3_000 -> 18
                     else -> 10
                 }
                 score += when {
-                    move in 0.10..1.5 -> 20
-                    move in 0.03..0.10 -> 14
+                    tradeDelta >= 50 -> 30
+                    tradeDelta >= 25 -> 25
+                    tradeDelta >= 10 -> 20
+                    tradeDelta >= 5 -> 14
+                    else -> 8
+                }
+                // Reward price stability before a breakout.
+                score += when {
+                    move in -0.05..0.12 -> 20
+                    move in -0.15..-0.05 || move in 0.12..0.25 -> 14
                     else -> 8
                 }
                 score += when {
@@ -282,11 +287,11 @@ fun PumpRadarScreen() {
                 signals = list
                 tracked = count
                 val now = System.currentTimeMillis()
-                list.filter { it.score >= 75 }.forEach { s ->
+                list.filter { it.score >= 68 }.forEach { s ->
                     val previous = sent[s.symbol] ?: 0L
                     if (now - previous > 30 * 60 * 1000L) {
                         sent[s.symbol] = now
-                        val msg = "⚡ PumpRadar 0.3 — ранний кандидат\n${s.symbol}\nОценка активности: ${s.score}/100\nИзменение за 5 сек: ${String.format(Locale.US, "%+.2f", s.move5s)}%\nОборот за окно: ${String.format(Locale.US, "%.0f", s.quote5s)} USDT\nСделок за окно: ${s.trades5s}\nЦена: ${s.price} USDT\nПроверь стакан и ликвидность вручную. Это не прогноз и не гарантия пампа."
+                        val msg = "⚡ PumpRadar 0.3 — ранний кандидат\n${s.symbol}\nОценка ранней активности: ${s.score}/100\nИзменение за 5 сек: ${String.format(Locale.US, "%+.2f", s.move5s)}%\nОборот за окно: ${String.format(Locale.US, "%.0f", s.quote5s)} USDT\nСделок за окно: ${s.trades5s}\nЦена: ${s.price} USDT\nПроверь стакан и ликвидность вручную. Это не прогноз и не гарантия пампа."
                         if (latestToken.isNotBlank() && latestChatId.isNotBlank()) {
                             val t = latestToken.trim()
                             val c = latestChatId.trim()
@@ -319,14 +324,14 @@ fun PumpRadarScreen() {
             Text(status, color = Color(0xFFB9C7D5), fontSize = 11.sp)
             Text("Отслеживается пар: $tracked • кандидатов: ${signals.size}", color = Color(0xFF35D07F), fontSize = 11.sp)
             Spacer(Modifier.height(8.dp))
-            Text("Ранние кандидаты", color = Color.White, fontSize = 17.sp)
+            Text("Ранние сигналы до пампа", color = Color.White, fontSize = 17.sp)
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 items(signals, key = { it.symbol }) { s ->
                     Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF151F2B)), shape = RoundedCornerShape(12.dp)) {
                         Column(Modifier.fillMaxWidth().padding(11.dp)) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(s.symbol, color = Color.White)
-                                Text("Активность ${s.score}/100", color = if (s.score >= 75) Color(0xFF35D07F) else Color(0xFFFFC66D))
+                                Text("Ранняя активность ${s.score}/100", color = if (s.score >= 75) Color(0xFF35D07F) else Color(0xFFFFC66D))
                             }
                             Text("Цена: ${s.price} USDT • 24ч: ${String.format(Locale.US, "%+.2f", s.dayChange)}%", color = Color.LightGray, fontSize = 11.sp)
                             Text("За ~5 сек: +${String.format(Locale.US, "%.0f", s.quote5s)} USDT оборота • ${s.trades5s} сделок • цена ${String.format(Locale.US, "%+.2f", s.move5s)}%", color = Color(0xFFB9C7D5), fontSize = 11.sp)
