@@ -178,8 +178,18 @@ fun PumpRadarScreen() {
                     c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
                     c.outputStream.use { it.write(body.toByteArray()) }
                     val code = c.responseCode
+                    val responseBody = (if (code in 200..299) c.inputStream else c.errorStream)
+                        ?.bufferedReader()?.use { it.readText() }.orEmpty()
                     c.disconnect()
-                    if (code !in 200..299) throw Exception("Telegram HTTP $code")
+
+                    val response = try { JSONObject(responseBody) } catch (_: Exception) { JSONObject() }
+                    val telegramOk = response.optBoolean("ok", false)
+                    if (code !in 200..299 || !telegramOk) {
+                        val description = response.optString("description").takeIf { it.isNotBlank() }
+                        val errorCode = response.optInt("error_code", code)
+                        val details = description ?: "Telegram не вернул описание ошибки"
+                        throw Exception("HTTP $errorCode: $details")
+                    }
                 }
                 if (showStatus) status = "Тестовое сообщение отправлено в Telegram."
             } catch (e: Exception) {
