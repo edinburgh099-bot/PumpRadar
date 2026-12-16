@@ -46,6 +46,7 @@ data class Signal(
 )
 
 private data class Sample(val time: Long, val price: Double, val quote: Double, val trades: Long)
+private data class CandidateTrack(var signal: Signal, var hits: Int, var lastSeen: Long)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -65,6 +66,7 @@ private class MarketScanner(
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()
     private val history = HashMap<String, ArrayDeque<Sample>>()
+    private val candidateTracks = HashMap<String, CandidateTrack>()
     @Volatile private var stopped = false
     private var socket: WebSocket? = null
     private var endpointIndex = 0
@@ -149,6 +151,9 @@ private class MarketScanner(
 
                 val dayVolume = t.optDouble("q")
                 val dayTrades = t.optLong("n")
+                val dayChange = t.optDouble("P")
+                // Avoid assets that have already made a substantial 24h move.
+                if (dayChange > 3.0) continue
                 if (dayVolume < 100_000.0 || dayTrades < 100) continue
                 liquidPairs++
 
@@ -202,12 +207,28 @@ private class MarketScanner(
                     dayVolume >= 1_000_000 -> 8
                     else -> 4
                 }
-                found.add(Signal(symbol, t.optString("c"), t.optDouble("P"), dayVolume, tradeDelta, quoteDelta, move, score.coerceIn(0, 100)))
+                found.add(Signal(symbol, t.optString("c"), dayChange, dayVolume, tradeDelta, quoteDelta, move, score.coerceIn(0, 100)))
             }
 
             if (now - lastUiUpdate >= 1200L) {
                 lastUiUpdate = now
-                val result = found.sortedByDescending { it.score }.take(60)
+                // Require repeated confirmation and retain candidates briefly to prevent list flicker.
+                for (signal in found) {
+                    val track = candidateTracks[signal.symbol]
+                    if (track == null) {
+                        candidateTracks[signal.symbol] = CandidateTrack(signal, 1, now)
+                    } else {
+                        if (now - track.lastSeen >= 900L) track.hits += 1
+                        track.signal = signal
+                        track.lastSeen = now
+                    }
+                }
+                candidateTracks.entries.removeAll { now - it.value.lastSeen > 15_000L }
+                val result = candidateTracks.values
+                    .filter { it.hits >= 3 && it.signal.score >= 68 }
+                    .sortedWith(compareByDescending<CandidateTrack> { it.signal.score }.thenByDescending { it.hits })
+                    .take(8)
+                    .map { it.signal }
                 main.post {
                     onUpdate(result, liquidPairs)
                     onStatus("Данные Binance получены • пар в потоке: ${arr.length()} • USDT: $usdtPairs • ликвидных: $liquidPairs • кадров: $receivedFrames")
