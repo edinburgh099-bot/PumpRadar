@@ -69,9 +69,9 @@ private class MarketScanner(
     private var socket: WebSocket? = null
     private var endpointIndex = 0
     private val endpoints = listOf(
-        "wss://stream.binance.com:443/ws/!ticker@arr",
-        "wss://data-stream.binance.vision:443/ws/!ticker@arr",
-        "wss://stream.binance.com:9443/ws/!ticker@arr"
+        "wss://stream.binance.com:443/ws/!ticker_1d@arr",
+        "wss://data-stream.binance.vision:443/ws/!ticker_1d@arr",
+        "wss://stream.binance.com:9443/ws/!ticker_1d@arr"
     )
     private var lastUiUpdate = 0L
     private var receivedFrames = 0L
