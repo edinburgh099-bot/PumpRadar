@@ -198,7 +198,7 @@ private class MarketScanner(
                     if (greenStreak >= 3) {
                         val streakStart = minuteCandles[minuteCandles.size - greenStreak]
                         val streakMove = (current.close / streakStart.open - 1.0) * 100.0
-                        if (streakMove > 0.0 && current.close > previous.close && volumeGrowing) {
+                        if (streakMove >= 3.0 && current.close > previous.close && volumeGrowing) {
                             val candleScore = (55 + (streakMove * 8).toInt() + if (volumeGrowing) 10 else 0).coerceIn(0, 100)
                             foundRising.add(Signal(symbol, t.optString("c"), dayChange, dayVolume, 0L, current.quote, streakMove, candleScore, streakMove, greenStreak, candleScore))
                         }
@@ -428,7 +428,7 @@ fun PumpRadarScreen() {
                 Text("Отправить тест в Telegram")
             }
             if (telegramStatus.isNotBlank()) Text(telegramStatus, color = Color(0xFFFFC66D), fontSize = 10.sp)
-            Text("Списки обновляются раз в минуту. В ранние кандидаты попадают пары с ростом за 24ч от +5%. В разделе «Начали расти» нужны минимум 3 зелёные минутные свечи подряд; монеты с ростом +5% и выше также показываются. Это фильтры активности, не гарантия дальнейшего роста. Приложение должно оставаться открытым.", color = Color(0xFFFFC66D), fontSize = 10.sp)
+            Text("Списки обновляются раз в минуту. Для ранних кандидатов важны рост торговой активности и стабильная цена, без обязательного роста за 24ч на +5%. В разделе «Начали расти» нужны минимум 3 зелёные минутные свечи подряд и рост серии от +3%; рост +5%, +10% и выше также показывается. После запуска нужно время для накопления истории. Это фильтры активности, не гарантия дальнейшего роста. Приложение должно оставаться открытым.", color = Color(0xFFFFC66D), fontSize = 10.sp)
         }
     }
 }
