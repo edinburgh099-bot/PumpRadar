@@ -197,7 +197,7 @@ private class MarketScanner(
                     }
                 }
 
-                val first = queue.firstOrNull { now - it.time >= 4_500L } ?: continue
+                val first = queue.lastOrNull { now - it.time >= 4_500L } ?: continue
                 val quoteDelta = (quote - first.quote).coerceAtLeast(0.0)
                 val tradeDelta = (trades - first.trades).coerceAtLeast(0L)
                 val move = (price / first.price - 1.0) * 100.0
