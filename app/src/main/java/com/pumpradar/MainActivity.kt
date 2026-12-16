@@ -214,7 +214,7 @@ private class MarketScanner(
                 found.add(Signal(symbol, t.optString("c"), dayChange, dayVolume, tradeDelta, quoteDelta, move, score.coerceIn(0, 100)))
             }
 
-            if (now - lastUiUpdate >= 60_000L) {
+            if (now - lastUiUpdate >= 1_000L) {
                 lastUiUpdate = now
                 // Require repeated confirmation and retain candidates briefly to prevent list flicker.
                 for (signal in found) {
@@ -227,7 +227,7 @@ private class MarketScanner(
                         track.lastSeen = now
                     }
                 }
-                // Lists refresh once per minute, so candidates must survive across refreshes.
+                // Refresh the visible candidate list continuously while retaining candidates briefly.
                 candidateTracks.entries.removeAll { now - it.value.lastSeen > 180_000L }
                 val result = candidateTracks.values
                     .filter { it.hits >= 2 && it.signal.score >= 58 }
@@ -290,7 +290,7 @@ fun PumpRadarScreen() {
     var tracked by remember { mutableIntStateOf(0) }
     var telegramStatus by remember { mutableStateOf("") }
     var autoScan by remember { mutableStateOf(true) }
-    val sent = remember { mutableStateMapOf<String, Long>() }
+    var lastTelegramNotification by remember { mutableLongStateOf(0L) }
     val latestToken by rememberUpdatedState(token)
     val latestChatId by rememberUpdatedState(chatId)
 
@@ -318,18 +318,16 @@ fun PumpRadarScreen() {
                 signals = list
                 tracked = count
                 val now = System.currentTimeMillis()
-                list.filter { it.score >= 68 }.forEach { s ->
-                    val previous = sent[s.symbol] ?: 0L
-                    if (now - previous > 30 * 60 * 1000L) {
-                        sent[s.symbol] = now
-                        val msg = "⚡ PumpRadar — ранний кандидат\n${s.symbol}\nОценка ранней активности: ${s.score}/100\nИзменение за 5 сек: ${String.format(Locale.US, "%+.2f", s.move5s)}%\nОборот за окно: ${String.format(Locale.US, "%.0f", s.quote5s)} USDT\nСделок за окно: ${s.trades5s}\nЦена: ${s.price} USDT\nПроверь стакан и ликвидность вручную. Это не прогноз и не гарантия пампа."
-                        if (latestToken.isNotBlank() && latestChatId.isNotBlank()) {
-                            val t = latestToken.trim()
-                            val c = latestChatId.trim()
-                            scope.launch {
-                                try { withContext(Dispatchers.IO) { sendTelegram(t, c, msg) } }
-                                catch (e: Exception) { telegramStatus = "Ошибка Telegram: ${e.message}" }
-                            }
+                val best = list.filter { it.score >= 68 }.maxByOrNull { it.score }
+                if (best != null && now - lastTelegramNotification >= 60_000L) {
+                    lastTelegramNotification = now
+                    val msg = "⚡ PumpRadar — ранний кандидат\\n${best.symbol}\\nОценка ранней активности: ${best.score}/100\\nИзменение за 5 сек: ${String.format(Locale.US, "%+.2f", best.move5s)}%\\nОборот за окно: ${String.format(Locale.US, "%.0f", best.quote5s)} USDT\\nСделок за окно: ${best.trades5s}\\nЦена: ${best.price} USDT\\nПроверь стакан и ликвидность вручную. Это не прогноз и не гарантия пампа."
+                    if (latestToken.isNotBlank() && latestChatId.isNotBlank()) {
+                        val t = latestToken.trim()
+                        val chat = latestChatId.trim()
+                        scope.launch {
+                            try { withContext(Dispatchers.IO) { sendTelegram(t, chat, msg) } }
+                            catch (e: Exception) { telegramStatus = "Ошибка Telegram: ${e.message}" }
                         }
                     }
                 }
@@ -378,7 +376,7 @@ fun PumpRadarScreen() {
                 Text("Отправить тест в Telegram")
             }
             if (telegramStatus.isNotBlank()) Text(telegramStatus, color = Color(0xFFFFC66D), fontSize = 10.sp)
-            Text("Список обновляется раз в минуту. Здесь показываются ранние кандидаты: растут объём торгов и число сделок, а цена ещё относительно стабильна. Это сигналы повышенной активности, а не гарантия пампа. Перед покупкой проверь стакан, спред и ликвидность. Приложение должно оставаться открытым.", color = Color(0xFFFFC66D), fontSize = 10.sp)
+            Text("Список кандидатов обновляется постоянно. Telegram присылает не более одного уведомления в минуту — о самом сильном кандидате с оценкой от 68/100. Это сигналы активности, а не гарантия пампа. Проверь стакан, спред и ликвидность. Приложение должно оставаться открытым.", color = Color(0xFFFFC66D), fontSize = 10.sp)
         }
     }
 }
