@@ -158,8 +158,8 @@ private class MarketScanner(
                 val dayVolume = t.optDouble("q")
                 val dayTrades = t.optLong("n")
                 val dayChange = t.optDouble("P")
-                // Avoid assets that have already made a substantial 24h move.
-                if (dayChange < 5.0) continue
+                // Do not require a +5% daily move: that would hide early setups.
+                // Keep a basic liquidity floor to avoid the thinnest markets.
                 if (dayVolume < 100_000.0 || dayTrades < 100) continue
                 liquidPairs++
 
@@ -252,9 +252,10 @@ private class MarketScanner(
                         track.lastSeen = now
                     }
                 }
-                candidateTracks.entries.removeAll { now - it.value.lastSeen > 15_000L }
+                // Lists refresh once per minute, so candidates must survive across refreshes.
+                candidateTracks.entries.removeAll { now - it.value.lastSeen > 180_000L }
                 val result = candidateTracks.values
-                    .filter { it.hits >= 3 && it.signal.score >= 68 }
+                    .filter { it.hits >= 2 && it.signal.score >= 58 }
                     .sortedWith(compareByDescending<CandidateTrack> { it.signal.score }.thenByDescending { it.hits })
                     .take(10)
                     .map { it.signal }
