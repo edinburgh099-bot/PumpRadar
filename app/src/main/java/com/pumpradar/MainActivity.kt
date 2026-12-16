@@ -1,6 +1,8 @@
 package com.pumpradar
 
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -15,25 +17,35 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.ArrayDeque
 import java.util.Locale
+import java.util.concurrent.TimeUnit
+import kotlin.math.max
 
 data class Signal(
-    val symbol: String, val price: String, val dayChange: Double, val dayVolume: Double,
-    val trades: Long, val score: Int, val volumeRatio: Double, val move3m: Double,
-    val buyPressure: Double, val spread: Double, val reasons: String
+    val symbol: String,
+    val price: String,
+    val dayChange: Double,
+    val dayVolume: Double,
+    val trades5s: Long,
+    val quote5s: Double,
+    val move5s: Double,
+    val score: Int
 )
-private data class Candle(val open: Double, val high: Double, val low: Double, val close: Double, val quote: Double, val takerBuy: Double)
+
+private data class Sample(val time: Long, val price: Double, val quote: Double, val trades: Long)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -42,111 +54,172 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private fun getText(url: String): String {
-    val c = URL(url).openConnection() as HttpURLConnection
-    c.connectTimeout = 9000
-    c.readTimeout = 9000
-    c.setRequestProperty("User-Agent", "PumpRadar-Android/0.2")
-    try {
-        val code = c.responseCode
-        val stream = if (code in 200..299) c.inputStream else c.errorStream
-        val body = stream?.bufferedReader()?.use { it.readText() } ?: ""
-        if (code !in 200..299) throw Exception("Binance HTTP $code")
-        return body
-    } finally { c.disconnect() }
-}
+private class MarketScanner(
+    private val onUpdate: (List<Signal>, Int) -> Unit,
+    private val onStatus: (String) -> Unit
+) {
+    private val main = Handler(Looper.getMainLooper())
+    private val client = OkHttpClient.Builder()
+        .pingInterval(20, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .build()
+    private val history = HashMap<String, ArrayDeque<Sample>>()
+    private val lastAlert = HashMap<String, Long>()
+    @Volatile private var stopped = false
+    private var socket: WebSocket? = null
+    private var lastUiUpdate = 0L
 
-private fun analyseKlines(symbol: String, price: String, dayChange: Double, dayVolume: Double, trades: Long, spread: Double, raw: String): Signal? {
-    val a = JSONArray(raw)
-    if (a.length() < 10) return null
-    val candles = (0 until a.length() - 1).map { i ->
-        val k = a.getJSONArray(i)
-        Candle(k.optDouble(1), k.optDouble(2), k.optDouble(3), k.optDouble(4), k.optDouble(7), k.optDouble(10))
+    fun start() {
+        stopped = false
+        connect()
     }
-    if (candles.size < 8) return null
-    val recent = candles.takeLast(3)
-    val baseline = candles.dropLast(3).takeLast(5)
-    val baseAvg = baseline.map { it.quote }.average().coerceAtLeast(1.0)
-    val ratio = recent.map { it.quote }.average() / baseAvg
-    val firstOpen = recent.first().open
-    if (firstOpen <= 0.0) return null
-    val move = (recent.last().close / firstOpen - 1.0) * 100.0
-    val quoteTotal = recent.sumOf { it.quote }.coerceAtLeast(1.0)
-    val buyRatio = recent.sumOf { it.takerBuy } / quoteTotal
-    var score = 0
-    score += when {
-        ratio >= 4.0 -> 35
-        ratio >= 3.0 -> 30
-        ratio >= 2.0 -> 24
-        ratio >= 1.5 -> 12
-        else -> 0
-    }
-    score += when {
-        move in 0.7..3.5 -> 25
-        move in 0.35..0.7 -> 16
-        move in 3.5..5.0 -> 12
-        move > 5.0 -> 3
-        else -> 0
-    }
-    score += when {
-        buyRatio >= 0.68 -> 20
-        buyRatio >= 0.60 -> 15
-        buyRatio >= 0.54 -> 9
-        else -> 0
-    }
-    score += when {
-        dayVolume >= 10_000_000 -> 10
-        dayVolume >= 3_000_000 -> 7
-        else -> 4
-    }
-    score += when {
-        spread <= 0.05 -> 10
-        spread <= 0.12 -> 7
-        spread <= 0.25 -> 3
-        else -> 0
-    }
-    val last = recent.last()
-    val range = (last.high - last.low).coerceAtLeast(0.00000001)
-    val upperWick = (last.high - maxOf(last.open, last.close)) / range
-    if (upperWick > 0.65) score -= 15
-    if (move > 5.0) score -= 10
-    score = score.coerceIn(0, 100)
-    val reasons = "Объём x${String.format(Locale.US, "%.1f", ratio)} • рост 3м ${String.format(Locale.US, "%+.2f", move)}% • покупки ${String.format(Locale.US, "%.0f", buyRatio * 100)}% • спред ${String.format(Locale.US, "%.2f", spread)}%"
-    return Signal(symbol, price, dayChange, dayVolume, trades, score, ratio, move, buyRatio, spread, reasons)
-}
 
-private suspend fun scanMarket(): List<Signal> {
-    val tickers = JSONArray(getText("https://api.binance.com/api/v3/ticker/24hr"))
-    val eligible = mutableListOf<JSONObject>()
-    for (i in 0 until tickers.length()) {
-        val t = tickers.getJSONObject(i)
-        val s = t.optString("symbol")
-        if (!s.endsWith("USDT") || s.endsWith("UPUSDT") || s.endsWith("DOWNUSDT") || s.endsWith("BULLUSDT") || s.endsWith("BEARUSDT")) continue
-        if (t.optDouble("quoteVolume") < 1_000_000 || t.optLong("count") < 1000) continue
-        eligible.add(t)
+    fun stop() {
+        stopped = true
+        socket?.close(1000, "App closed")
+        socket = null
+        client.dispatcher.executorService.shutdown()
     }
-    val chosen = eligible.sortedByDescending { it.optDouble("quoteVolume") }.take(25)
-    if (chosen.isEmpty()) return emptyList()
-    val books = JSONArray(getText("https://api.binance.com/api/v3/ticker/bookTicker"))
-    val spreads = HashMap<String, Double>()
-    for (i in 0 until books.length()) {
-        val b = books.getJSONObject(i)
-        val bid = b.optDouble("bidPrice")
-        val ask = b.optDouble("askPrice")
-        if (bid > 0 && ask >= bid) spreads[b.optString("symbol")] = (ask - bid) / ((ask + bid) / 2.0) * 100.0
+
+    fun alertAllowed(symbol: String): Boolean {
+        val now = System.currentTimeMillis()
+        val last = lastAlert[symbol] ?: 0L
+        if (now - last < 30 * 60 * 1000L) return false
+        lastAlert[symbol] = now
+        return true
     }
-    return coroutineScope {
-        chosen.map { ticker ->
-            async(Dispatchers.IO) {
-                val symbol = ticker.optString("symbol")
-                val spread = spreads[symbol] ?: 99.0
-                if (spread > 0.25) return@async null
-                try {
-                    val raw = getText("https://api.binance.com/api/v3/klines?symbol=$symbol&interval=1m&limit=10")
-                    analyseKlines(symbol, ticker.optString("lastPrice"), ticker.optDouble("priceChangePercent"), ticker.optDouble("quoteVolume"), ticker.optLong("count"), spread, raw)
-                } catch (_: Exception) { null }
+
+    private fun connect() {
+        if (stopped) return
+        main.post { onStatus("Подключаемся к Binance WebSocket…") }
+        val request = Request.Builder()
+            .url("wss://stream.binance.com:9443/ws/!ticker@arr")
+            .build()
+        socket = client.newWebSocket(request, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                main.post { onStatus("Поток Binance подключён. Получаем обновления рынка…") }
             }
-        }.awaitAll().filterNotNull().sortedByDescending { it.score }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                process(text)
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (!stopped) retry()
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                main.post { onStatus("Связь потеряна: ${t.message ?: "ошибка сети"}. Переподключаемся…") }
+                if (!stopped) retry()
+            }
+        })
+    }
+
+    private fun retry() {
+        main.postDelayed({ if (!stopped) connect() }, 5000)
+    }
+
+    private fun process(raw: String) {
+        try {
+            val arr = JSONArray(raw)
+            val now = System.currentTimeMillis()
+            val found = ArrayList<Signal>()
+            var tracked = 0
+            for (i in 0 until arr.length()) {
+                val t = arr.optJSONObject(i) ?: continue
+                val symbol = t.optString("s")
+                if (!symbol.endsWith("USDT") ||
+                    symbol.endsWith("UPUSDT") || symbol.endsWith("DOWNUSDT") ||
+                    symbol.endsWith("BULLUSDT") || symbol.endsWith("BEARUSDT")) continue
+
+                val dayVolume = t.optDouble("q")
+                val dayTrades = t.optLong("n")
+                if (dayVolume < 300_000.0 || dayTrades < 500) continue
+                tracked++
+
+                val price = t.optString("c").toDoubleOrNull() ?: continue
+                if (price <= 0.0) continue
+                val quote = dayVolume
+                val trades = dayTrades
+                val queue = history.getOrPut(symbol) { ArrayDeque() }
+                val last = queue.peekLast()
+                if (last == null || now - last.time >= 900L) {
+                    queue.addLast(Sample(now, price, quote, trades))
+                } else {
+                    queue.removeLast()
+                    queue.addLast(Sample(now, price, quote, trades))
+                }
+                while (queue.isNotEmpty() && now - queue.peekFirst().time > 18_000L) queue.removeFirst()
+                if (queue.size < 5) continue
+
+                val first = queue.firstOrNull { now - it.time >= 4_500L } ?: continue
+                val quoteDelta = (quote - first.quote).coerceAtLeast(0.0)
+                val tradeDelta = (trades - first.trades).coerceAtLeast(0L)
+                val move = (price / first.price - 1.0) * 100.0
+                if (quoteDelta < 8_000.0 || tradeDelta < 12 || move !in 0.08..2.8) continue
+
+                var score = 0
+                score += when {
+                    quoteDelta >= 100_000 -> 35
+                    quoteDelta >= 50_000 -> 28
+                    quoteDelta >= 20_000 -> 20
+                    else -> 12
+                }
+                score += when {
+                    tradeDelta >= 100 -> 30
+                    tradeDelta >= 50 -> 24
+                    tradeDelta >= 25 -> 18
+                    else -> 10
+                }
+                score += when {
+                    move in 0.15..1.5 -> 20
+                    move in 0.08..0.15 -> 14
+                    else -> 8
+                }
+                score += when {
+                    dayVolume >= 10_000_000 -> 15
+                    dayVolume >= 3_000_000 -> 12
+                    dayVolume >= 1_000_000 -> 8
+                    else -> 4
+                }
+                found.add(Signal(symbol, t.optString("c"), t.optDouble("P"), dayVolume, tradeDelta, quoteDelta, move, score.coerceIn(0, 100)))
+            }
+
+            if (now - lastUiUpdate >= 1200L) {
+                lastUiUpdate = now
+                val result = found.sortedByDescending { it.score }.take(60)
+                main.post {
+                    onUpdate(result, tracked)
+                    onStatus("WebSocket активен • отслеживается $tracked ликвидных USDT-пар • обновление в реальном времени")
+                }
+            }
+        } catch (_: Exception) {
+            // Ignore a malformed market frame; the next WebSocket update will refresh the screen.
+        }
+    }
+}
+
+private fun sendTelegram(token: String, chatId: String, message: String): String {
+    val body = "chat_id=${URLEncoder.encode(chatId, "UTF-8")}&text=${URLEncoder.encode(message, "UTF-8")}"
+    val c = URL("https://api.telegram.org/bot$token/sendMessage").openConnection() as HttpURLConnection
+    c.connectTimeout = 8000
+    c.readTimeout = 8000
+    c.requestMethod = "POST"
+    c.doOutput = true
+    c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+    return try {
+        c.outputStream.use { it.write(body.toByteArray()) }
+        val code = c.responseCode
+        val responseBody = (if (code in 200..299) c.inputStream else c.errorStream)
+            ?.bufferedReader()?.use { it.readText() }.orEmpty()
+        val response = try { JSONObject(responseBody) } catch (_: Exception) { JSONObject() }
+        if (code !in 200..299 || !response.optBoolean("ok", false)) {
+            throw Exception("HTTP ${response.optInt("error_code", code)}: ${response.optString("description", "ошибка Telegram")}")
+        }
+        "Сообщение отправлено в Telegram."
+    } finally {
+        c.disconnect()
     }
 }
 
@@ -154,79 +227,58 @@ private suspend fun scanMarket(): List<Signal> {
 fun PumpRadarScreen() {
     val scope = rememberCoroutineScope()
     var signals by remember { mutableStateOf<List<Signal>>(emptyList()) }
-    var loading by remember { mutableStateOf(false) }
-    var status by remember { mutableStateOf("Нажмите «Сканировать», чтобы найти ранние рыночные сигналы.") }
+    var status by remember { mutableStateOf("Запускаем потоковый сканер…") }
     var token by remember { mutableStateOf("") }
     var chatId by remember { mutableStateOf("") }
-    var autoScan by remember { mutableStateOf(false) }
+    var tracked by remember { mutableIntStateOf(0) }
+    var telegramStatus by remember { mutableStateOf("") }
+    var autoScan by remember { mutableStateOf(true) }
     val sent = remember { mutableStateMapOf<String, Long>() }
 
-    fun sendTelegram(message: String, showStatus: Boolean = true) {
+    fun telegram(message: String, test: Boolean = false) {
         if (token.isBlank() || chatId.isBlank()) {
-            if (showStatus) status = "Укажите токен Telegram-бота и Chat ID."
+            telegramStatus = "Сначала укажи Bot Token и Chat ID."
             return
         }
+        val currentToken = token.trim()
+        val currentChat = chatId.trim()
         scope.launch {
+            telegramStatus = "Отправляем сообщение…"
             try {
-                withContext(Dispatchers.IO) {
-                    val body = "chat_id=${URLEncoder.encode(chatId, "UTF-8")}&text=${URLEncoder.encode(message, "UTF-8")}"
-                    val c = URL("https://api.telegram.org/bot$token/sendMessage").openConnection() as HttpURLConnection
-                    c.connectTimeout = 8000
-                    c.readTimeout = 8000
-                    c.requestMethod = "POST"
-                    c.doOutput = true
-                    c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
-                    c.outputStream.use { it.write(body.toByteArray()) }
-                    val code = c.responseCode
-                    val responseBody = (if (code in 200..299) c.inputStream else c.errorStream)
-                        ?.bufferedReader()?.use { it.readText() }.orEmpty()
-                    c.disconnect()
-
-                    val response = try { JSONObject(responseBody) } catch (_: Exception) { JSONObject() }
-                    val telegramOk = response.optBoolean("ok", false)
-                    if (code !in 200..299 || !telegramOk) {
-                        val description = response.optString("description").takeIf { it.isNotBlank() }
-                        val errorCode = response.optInt("error_code", code)
-                        val details = description ?: "Telegram не вернул описание ошибки"
-                        throw Exception("HTTP $errorCode: $details")
-                    }
-                }
-                if (showStatus) status = "Тестовое сообщение отправлено в Telegram."
+                val result = withContext(Dispatchers.IO) { sendTelegram(currentToken, currentChat, message) }
+                telegramStatus = if (test) result else "Уведомление отправлено: $message"
             } catch (e: Exception) {
-                if (showStatus) status = "Ошибка Telegram: ${e.message}"
+                telegramStatus = "Ошибка Telegram: ${e.message}"
             }
         }
     }
 
-    fun refresh() {
-        if (loading) return
-        scope.launch {
-            loading = true
-            status = "Сканируем ликвидные USDT-пары и минутные свечи…"
-            try {
-                val result = withContext(Dispatchers.IO) { scanMarket() }
-                signals = result
-                val strong = result.filter { it.score >= 75 && it.volumeRatio >= 2.0 && it.move3m in 0.35..4.5 && it.buyPressure >= 0.54 && it.spread <= 0.25 }
-                status = "Проверено до 25 ликвидных пар. Кандидатов: ${result.count { it.score >= 55 }}, сильных сигналов: ${strong.size}."
+    DisposableEffect(Unit) {
+        val scanner = MarketScanner(
+            onUpdate = { list, count ->
+                signals = list
+                tracked = count
                 val now = System.currentTimeMillis()
-                strong.forEach { s ->
-                    val last = sent[s.symbol] ?: 0L
-                    if (now - last > 30 * 60 * 1000L) {
-                        sendTelegram("🚨 PumpRadar: сильный ранний сигнал\n${s.symbol}\nОценка: ${s.score}/100\n${s.reasons}\nЦена: ${s.price} USDT\nЭто сигнал для проверки, не гарантия пампа.", false)
+                list.filter { it.score >= 75 }.forEach { s ->
+                    val previous = sent[s.symbol] ?: 0L
+                    if (now - previous > 30 * 60 * 1000L) {
                         sent[s.symbol] = now
+                        val msg = "⚡ PumpRadar 0.3 — ранний кандидат\n${s.symbol}\nОценка активности: ${s.score}/100\nИзменение за 5 сек: ${String.format(Locale.US, "%+.2f", s.move5s)}%\nОборот за окно: ${String.format(Locale.US, "%.0f", s.quote5s)} USDT\nСделок за окно: ${s.trades5s}\nЦена: ${s.price} USDT\nПроверь стакан и ликвидность вручную. Это не прогноз и не гарантия пампа."
+                        if (token.isNotBlank() && chatId.isNotBlank()) {
+                            val t = token.trim()
+                            val c = chatId.trim()
+                            scope.launch {
+                                try { withContext(Dispatchers.IO) { sendTelegram(t, c, msg) } }
+                                catch (e: Exception) { telegramStatus = "Ошибка Telegram: ${e.message}" }
+                            }
+                        }
                     }
                 }
-            } catch (e: Exception) {
-                status = "Ошибка сканирования: ${e.message ?: "проверьте интернет"}"
-            } finally { loading = false }
-        }
-    }
-
-    LaunchedEffect(autoScan) {
-        while (autoScan) {
-            delay(60_000)
-            if (!loading) refresh()
-        }
+            },
+            onStatus = { status = it }
+        )
+        scanner.start()
+        onDispose { scanner.stop() }
     }
 
     MaterialTheme(colorScheme = darkColorScheme(
@@ -235,30 +287,27 @@ fun PumpRadarScreen() {
     )) {
         Column(Modifier.fillMaxSize().background(Color(0xFF0B1118)).padding(14.dp)) {
             Text("PUMP RADAR", fontSize = 26.sp, color = Color(0xFF35D07F))
-            Text("Ранний сканер • Binance Spot • только уведомления", color = Color.LightGray, fontSize = 12.sp)
-            Spacer(Modifier.height(10.dp))
-            Button(onClick = { refresh() }, enabled = !loading, modifier = Modifier.fillMaxWidth()) {
-                Text(if (loading) "Анализируем рынок…" else "Сканировать рынок")
-            }
+            Text("0.3 • Binance Spot • потоковый поиск ранней активности", color = Color.LightGray, fontSize = 12.sp)
+            Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Автосканирование раз в минуту (пока приложение открыто)", color = Color.LightGray, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                Text(if (autoScan) "Мониторинг рынка включён" else "Мониторинг выключен", color = Color.LightGray, fontSize = 12.sp)
                 Switch(checked = autoScan, onCheckedChange = { autoScan = it })
             }
-            Text(status, color = Color.LightGray, fontSize = 11.sp)
+            Text(status, color = Color(0xFFB9C7D5), fontSize = 11.sp)
+            Text("Отслеживается пар: $tracked • кандидатов: ${signals.size}", color = Color(0xFF35D07F), fontSize = 11.sp)
             Spacer(Modifier.height(8.dp))
-            Text("Кандидаты по силе сигнала", color = Color.White, fontSize = 17.sp)
+            Text("Ранние кандидаты", color = Color.White, fontSize = 17.sp)
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 items(signals, key = { it.symbol }) { s ->
                     Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF151F2B)), shape = RoundedCornerShape(12.dp)) {
                         Column(Modifier.fillMaxWidth().padding(11.dp)) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(s.symbol, color = Color.White)
-                                Text("${s.score}/100 • ${if (s.score >= 75) "СИЛЬНЫЙ" else if (s.score >= 55) "НАБЛЮДАТЬ" else "СЛАБЫЙ"}",
-                                    color = if (s.score >= 75) Color(0xFF35D07F) else if (s.score >= 55) Color(0xFFFFC66D) else Color.Gray)
+                                Text("Активность ${s.score}/100", color = if (s.score >= 75) Color(0xFF35D07F) else Color(0xFFFFC66D))
                             }
                             Text("Цена: ${s.price} USDT • 24ч: ${String.format(Locale.US, "%+.2f", s.dayChange)}%", color = Color.LightGray, fontSize = 11.sp)
-                            Text(s.reasons, color = Color(0xFFB9C7D5), fontSize = 10.sp)
-                            Text("Объём 24ч: ${String.format(Locale.US, "%,.0f", s.dayVolume)} USDT • сделок: ${s.trades}", color = Color.Gray, fontSize = 10.sp)
+                            Text("За ~5 сек: +${String.format(Locale.US, "%.0f", s.quote5s)} USDT оборота • ${s.trades5s} сделок • цена ${String.format(Locale.US, "%+.2f", s.move5s)}%", color = Color(0xFFB9C7D5), fontSize = 11.sp)
+                            Text("Оборот 24ч: ${String.format(Locale.US, "%,.0f", s.dayVolume)} USDT. Проверь стакан, спред и новости.", color = Color.Gray, fontSize = 10.sp)
                         }
                     }
                 }
@@ -266,10 +315,11 @@ fun PumpRadarScreen() {
             Text("Telegram уведомления", color = Color.White, fontSize = 16.sp)
             OutlinedTextField(token, { token = it }, label = { Text("Bot Token") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(chatId, { chatId = it }, label = { Text("Chat ID") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            Button(onClick = { sendTelegram("PumpRadar 0.2: тест связи. Уведомления включены.") }, modifier = Modifier.fillMaxWidth()) {
+            Button(onClick = { telegram("PumpRadar 0.3: тест связи. Потоковый мониторинг включён.", true) }, modifier = Modifier.fillMaxWidth()) {
                 Text("Отправить тест в Telegram")
             }
-            Text("Фильтры: объём 24ч от 1 млн USDT, от 1000 сделок, спред до 0,25%, ускорение объёма, движение цены и доля покупок. Сильный сигнал не гарантирует памп. Автосканирование работает только пока приложение открыто.", color = Color(0xFFFFC66D), fontSize = 10.sp)
+            if (telegramStatus.isNotBlank()) Text(telegramStatus, color = Color(0xFFFFC66D), fontSize = 10.sp)
+            Text("Сканер получает поток 24ч-статистики Binance для всех рынков и ищет ускорение оборота, числа сделок и цены за короткое окно. Оценка активности — не вероятность пампа. Приложение должно оставаться открытым; в фоне и после закрытия мониторинг остановится.", color = Color(0xFFFFC66D), fontSize = 10.sp)
         }
     }
 }
