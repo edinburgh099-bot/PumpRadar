@@ -67,6 +67,12 @@ private class MarketScanner(
     private val history = HashMap<String, ArrayDeque<Sample>>()
     @Volatile private var stopped = false
     private var socket: WebSocket? = null
+    private var endpointIndex = 0
+    private val endpoints = listOf(
+        "wss://stream.binance.com:443/ws/!ticker@arr",
+        "wss://data-stream.binance.vision:443/ws/!ticker@arr",
+        "wss://stream.binance.com:9443/ws/!ticker@arr"
+    )
     private var lastUiUpdate = 0L
 
     fun start() {
@@ -84,12 +90,14 @@ private class MarketScanner(
     private fun connect() {
         if (stopped) return
         main.post { onStatus("Подключаемся к Binance WebSocket…") }
+        val endpoint = endpoints[endpointIndex % endpoints.size]
         val request = Request.Builder()
-            .url("wss://stream.binance.com:9443/ws/!ticker@arr")
+            .url(endpoint)
+            .header("User-Agent", "PumpRadar-Android/0.4")
             .build()
         socket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                main.post { onStatus("Поток Binance подключён. Получаем обновления рынка…") }
+                main.post { onStatus("Подключено к Binance (${endpoint.substringAfter("://").substringBefore("/")}). Получаем данные…") }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
@@ -97,11 +105,17 @@ private class MarketScanner(
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (!stopped) retry()
+                if (!stopped) {
+                    endpointIndex = (endpointIndex + 1) % endpoints.size
+                    main.post { onStatus("Поток закрыт ($code). Переключаем сервер Binance…") }
+                    retry()
+                }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                main.post { onStatus("Связь потеряна: ${t.message ?: "ошибка сети"}. Переподключаемся…") }
+                endpointIndex = (endpointIndex + 1) % endpoints.size
+                val detail = t.message ?: response?.code?.let { "HTTP $it" } ?: "ошибка сети"
+                main.post { onStatus("Связь потеряна: $detail. Пробуем другой сервер Binance…") }
                 if (!stopped) retry()
             }
         })
