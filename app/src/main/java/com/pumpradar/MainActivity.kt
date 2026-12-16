@@ -227,7 +227,7 @@ private class MarketScanner(
                 val result = candidateTracks.values
                     .filter { it.hits >= 3 && it.signal.score >= 68 }
                     .sortedWith(compareByDescending<CandidateTrack> { it.signal.score }.thenByDescending { it.hits })
-                    .take(8)
+                    .take(15)
                     .map { it.signal }
                 main.post {
                     onUpdate(result, liquidPairs)
