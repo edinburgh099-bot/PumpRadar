@@ -149,7 +149,7 @@ private class MarketScanner(
 
                 val dayVolume = t.optDouble("q")
                 val dayTrades = t.optLong("n")
-                if (dayVolume < 300_000.0 || dayTrades < 500) continue
+                if (dayVolume < 100_000.0 || dayTrades < 100) continue
                 liquidPairs++
 
                 val price = t.optString("c").toDoubleOrNull() ?: continue
@@ -171,24 +171,24 @@ private class MarketScanner(
                 val quoteDelta = (quote - first.quote).coerceAtLeast(0.0)
                 val tradeDelta = (trades - first.trades).coerceAtLeast(0L)
                 val move = (price / first.price - 1.0) * 100.0
-                if (quoteDelta < 8_000.0 || tradeDelta < 12 || move !in 0.08..2.8) continue
+                if ((quoteDelta < 2_000.0 && tradeDelta < 5L && move < 0.03) || move > 3.0 || move < -0.5) continue
 
                 var score = 0
                 score += when {
-                    quoteDelta >= 100_000 -> 35
-                    quoteDelta >= 50_000 -> 28
-                    quoteDelta >= 20_000 -> 20
+                    quoteDelta >= 50_000 -> 35
+                    quoteDelta >= 20_000 -> 28
+                    quoteDelta >= 5_000 -> 20
                     else -> 12
                 }
                 score += when {
-                    tradeDelta >= 100 -> 30
-                    tradeDelta >= 50 -> 24
-                    tradeDelta >= 25 -> 18
+                    tradeDelta >= 50 -> 30
+                    tradeDelta >= 25 -> 24
+                    tradeDelta >= 10 -> 18
                     else -> 10
                 }
                 score += when {
-                    move in 0.15..1.5 -> 20
-                    move in 0.08..0.15 -> 14
+                    move in 0.10..1.5 -> 20
+                    move in 0.03..0.10 -> 14
                     else -> 8
                 }
                 score += when {
