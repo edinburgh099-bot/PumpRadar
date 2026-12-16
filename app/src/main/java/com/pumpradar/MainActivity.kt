@@ -65,7 +65,6 @@ private class MarketScanner(
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()
     private val history = HashMap<String, ArrayDeque<Sample>>()
-    private val lastAlert = HashMap<String, Long>()
     @Volatile private var stopped = false
     private var socket: WebSocket? = null
     private var lastUiUpdate = 0L
@@ -80,14 +79,6 @@ private class MarketScanner(
         socket?.close(1000, "App closed")
         socket = null
         client.dispatcher.executorService.shutdown()
-    }
-
-    fun alertAllowed(symbol: String): Boolean {
-        val now = System.currentTimeMillis()
-        val last = lastAlert[symbol] ?: 0L
-        if (now - last < 30 * 60 * 1000L) return false
-        lastAlert[symbol] = now
-        return true
     }
 
     private fun connect() {
@@ -234,6 +225,8 @@ fun PumpRadarScreen() {
     var telegramStatus by remember { mutableStateOf("") }
     var autoScan by remember { mutableStateOf(true) }
     val sent = remember { mutableStateMapOf<String, Long>() }
+    val latestToken by rememberUpdatedState(token)
+    val latestChatId by rememberUpdatedState(chatId)
 
     fun telegram(message: String, test: Boolean = false) {
         if (token.isBlank() || chatId.isBlank()) {
@@ -253,7 +246,7 @@ fun PumpRadarScreen() {
         }
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(autoScan) {
         val scanner = MarketScanner(
             onUpdate = { list, count ->
                 signals = list
@@ -264,9 +257,9 @@ fun PumpRadarScreen() {
                     if (now - previous > 30 * 60 * 1000L) {
                         sent[s.symbol] = now
                         val msg = "⚡ PumpRadar 0.3 — ранний кандидат\n${s.symbol}\nОценка активности: ${s.score}/100\nИзменение за 5 сек: ${String.format(Locale.US, "%+.2f", s.move5s)}%\nОборот за окно: ${String.format(Locale.US, "%.0f", s.quote5s)} USDT\nСделок за окно: ${s.trades5s}\nЦена: ${s.price} USDT\nПроверь стакан и ликвидность вручную. Это не прогноз и не гарантия пампа."
-                        if (token.isNotBlank() && chatId.isNotBlank()) {
-                            val t = token.trim()
-                            val c = chatId.trim()
+                        if (latestToken.isNotBlank() && latestChatId.isNotBlank()) {
+                            val t = latestToken.trim()
+                            val c = latestChatId.trim()
                             scope.launch {
                                 try { withContext(Dispatchers.IO) { sendTelegram(t, c, msg) } }
                                 catch (e: Exception) { telegramStatus = "Ошибка Telegram: ${e.message}" }
@@ -277,7 +270,7 @@ fun PumpRadarScreen() {
             },
             onStatus = { status = it }
         )
-        scanner.start()
+        if (autoScan) scanner.start() else status = "Мониторинг выключен пользователем."
         onDispose { scanner.stop() }
     }
 
