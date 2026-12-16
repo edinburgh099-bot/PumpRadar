@@ -158,7 +158,7 @@ private class MarketScanner(
                 val dayTrades = t.optLong("n")
                 val dayChange = t.optDouble("P")
                 // Avoid assets that have already made a substantial 24h move.
-                if (dayChange > 3.0) continue
+                if (dayChange < 5.0) continue
                 if (dayVolume < 100_000.0 || dayTrades < 100) continue
                 liquidPairs++
 
@@ -174,7 +174,7 @@ private class MarketScanner(
                     queue.removeLast()
                     queue.addLast(Sample(now, price, quote, trades))
                 }
-                while (queue.isNotEmpty() && now - queue.peekFirst().time > 240_000L) queue.removeFirst()
+                while (queue.isNotEmpty() && now - queue.peekFirst().time > 360_000L) queue.removeFirst()
                 if (queue.size < 5) continue
 
                 // Approximate one-minute candles from the live Binance ticker stream.
@@ -191,9 +191,12 @@ private class MarketScanner(
                     val greenCount = minuteCandles.takeLast(2).count { it.close > it.open }
                     val candleMove = (current.close / previous.open - 1.0) * 100.0
                     val volumeGrowing = current.quote >= previous.quote * 0.8 || current.trades >= previous.trades
-                    if (greenCount == 2 && current.close > previous.close && candleMove in 0.15..2.0 && volumeGrowing) {
-                        val candleScore = (55 + (candleMove * 12).toInt() + if (volumeGrowing) 10 else 0).coerceIn(0, 100)
-                        foundRising.add(Signal(symbol, t.optString("c"), dayChange, dayVolume, 0L, current.quote, candleMove, candleScore, candleMove, greenCount, candleScore))
+                    val lastFive = minuteCandles.takeLast(5)
+                    val fiveMinuteMove = if (lastFive.isNotEmpty()) (lastFive.last().close / lastFive.first().open - 1.0) * 100.0 else 0.0
+                    val fiveGreen = lastFive.size == 5 && lastFive.all { it.close > it.open }
+                    if (fiveGreen && fiveMinuteMove > 0.0 && current.close > previous.close && volumeGrowing) {
+                        val candleScore = (55 + (fiveMinuteMove * 12).toInt() + if (volumeGrowing) 10 else 0).coerceIn(0, 100)
+                        foundRising.add(Signal(symbol, t.optString("c"), dayChange, dayVolume, 0L, current.quote, fiveMinuteMove, candleScore, fiveMinuteMove, 5, candleScore))
                     }
                 }
 
@@ -235,7 +238,7 @@ private class MarketScanner(
                 found.add(Signal(symbol, t.optString("c"), dayChange, dayVolume, tradeDelta, quoteDelta, move, score.coerceIn(0, 100)))
             }
 
-            if (now - lastUiUpdate >= 1200L) {
+            if (now - lastUiUpdate >= 60_000L) {
                 lastUiUpdate = now
                 // Require repeated confirmation and retain candidates briefly to prevent list flicker.
                 for (signal in found) {
@@ -342,7 +345,7 @@ fun PumpRadarScreen() {
                     val previous = sent[s.symbol] ?: 0L
                     if (now - previous > 30 * 60 * 1000L) {
                         sent[s.symbol] = now
-                        val msg = "⚡ PumpRadar 0.3 — ранний кандидат\n${s.symbol}\nОценка ранней активности: ${s.score}/100\nИзменение за 5 сек: ${String.format(Locale.US, "%+.2f", s.move5s)}%\nОборот за окно: ${String.format(Locale.US, "%.0f", s.quote5s)} USDT\nСделок за окно: ${s.trades5s}\nЦена: ${s.price} USDT\nПроверь стакан и ликвидность вручную. Это не прогноз и не гарантия пампа."
+                        val msg = "⚡ PumpRadar — ранний кандидат\n${s.symbol}\nОценка ранней активности: ${s.score}/100\nИзменение за 5 сек: ${String.format(Locale.US, "%+.2f", s.move5s)}%\nОборот за окно: ${String.format(Locale.US, "%.0f", s.quote5s)} USDT\nСделок за окно: ${s.trades5s}\nЦена: ${s.price} USDT\nПроверь стакан и ликвидность вручную. Это не прогноз и не гарантия пампа."
                         if (latestToken.isNotBlank() && latestChatId.isNotBlank()) {
                             val t = latestToken.trim()
                             val c = latestChatId.trim()
@@ -366,7 +369,7 @@ fun PumpRadarScreen() {
     )) {
         Column(Modifier.fillMaxSize().background(Color(0xFF0B1118)).padding(14.dp)) {
             Text("PUMP RADAR", fontSize = 26.sp, color = Color(0xFF35D07F))
-            Text("0.3 • Binance Spot • потоковый поиск ранней активности", color = Color.LightGray, fontSize = 12.sp)
+            Text("0.4 • Binance Spot • обновление списков раз в минуту", color = Color.LightGray, fontSize = 12.sp)
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(if (autoScan) "Мониторинг рынка включён" else "Мониторинг выключен", color = Color.LightGray, fontSize = 12.sp)
@@ -401,7 +404,7 @@ fun PumpRadarScreen() {
                                 Text(s.symbol, color = Color.White)
                                 Text("Рост ${String.format(Locale.US, "%+.2f", s.candleMove)}%", color = Color(0xFF35D07F))
                             }
-                            Text("Подтверждение: ${s.greenCandles} зелёные минутные свечи • оценка ${s.candleScore}/100", color = Color.LightGray, fontSize = 11.sp)
+                            Text("Подтверждение: 5 зелёных минутных свечей подряд • рост за 5 минут ${String.format(Locale.US, "%+.2f", s.candleMove)}% • оценка ${s.candleScore}/100", color = Color.LightGray, fontSize = 11.sp)
                             Text("Оборот 24ч: ${String.format(Locale.US, "%,.0f", s.dayVolume)} USDT. Проверь спред и стакан.", color = Color.Gray, fontSize = 10.sp)
                         }
                     }
@@ -414,7 +417,7 @@ fun PumpRadarScreen() {
                 Text("Отправить тест в Telegram")
             }
             if (telegramStatus.isNotBlank()) Text(telegramStatus, color = Color(0xFFFFC66D), fontSize = 10.sp)
-            Text("Сканер получает поток 24ч-статистики Binance для всех рынков и ищет ускорение оборота, числа сделок и цены за короткое окно. Оценка активности — не вероятность пампа. Приложение должно оставаться открытым; в фоне и после закрытия мониторинг остановится.", color = Color(0xFFFFC66D), fontSize = 10.sp)
+            Text("Списки обновляются раз в минуту. В ранние кандидаты попадают пары с ростом за 24ч от +5%. В разделе «Начали расти» нужны 5 зелёных минутных свечей подряд. Это фильтры активности, не гарантия дальнейшего роста. Приложение должно оставаться открытым."), color = Color(0xFFFFC66D), fontSize = 10.sp)
         }
     }
 }
