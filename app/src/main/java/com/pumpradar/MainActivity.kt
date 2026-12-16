@@ -74,6 +74,7 @@ private class MarketScanner(
         "wss://stream.binance.com:9443/ws/!ticker@arr"
     )
     private var lastUiUpdate = 0L
+    private var receivedFrames = 0L
 
     fun start() {
         stopped = false
@@ -127,21 +128,29 @@ private class MarketScanner(
 
     private fun process(raw: String) {
         try {
-            val arr = JSONArray(raw)
+            val root = JSONObjectOrArray.parse(raw)
+            val arr = when (root) {
+                is JSONArray -> root
+                is JSONObject -> root.optJSONArray("data") ?: JSONArray()
+                else -> JSONArray()
+            }
+            receivedFrames++
             val now = System.currentTimeMillis()
             val found = ArrayList<Signal>()
-            var tracked = 0
+            var usdtPairs = 0
+            var liquidPairs = 0
             for (i in 0 until arr.length()) {
                 val t = arr.optJSONObject(i) ?: continue
                 val symbol = t.optString("s")
                 if (!symbol.endsWith("USDT") ||
                     symbol.endsWith("UPUSDT") || symbol.endsWith("DOWNUSDT") ||
                     symbol.endsWith("BULLUSDT") || symbol.endsWith("BEARUSDT")) continue
+                usdtPairs++
 
                 val dayVolume = t.optDouble("q")
                 val dayTrades = t.optLong("n")
                 if (dayVolume < 300_000.0 || dayTrades < 500) continue
-                tracked++
+                liquidPairs++
 
                 val price = t.optString("c").toDoubleOrNull() ?: continue
                 if (price <= 0.0) continue
@@ -195,13 +204,20 @@ private class MarketScanner(
                 lastUiUpdate = now
                 val result = found.sortedByDescending { it.score }.take(60)
                 main.post {
-                    onUpdate(result, tracked)
-                    onStatus("WebSocket активен • отслеживается $tracked ликвидных USDT-пар • обновление в реальном времени")
+                    onUpdate(result, liquidPairs)
+                    onStatus("Данные Binance получены • пар в потоке: ${arr.length()} • USDT: $usdtPairs • ликвидных: $liquidPairs • кадров: $receivedFrames")
                 }
             }
-        } catch (_: Exception) {
-            // Ignore a malformed market frame; the next WebSocket update will refresh the screen.
+        } catch (e: Exception) {
+            main.post { onStatus("Ошибка обработки данных Binance: ${e.message ?: "неизвестный формат"}") }
         }
+    }
+}
+
+private object JSONObjectOrArray {
+    fun parse(raw: String): Any {
+        val value = raw.trim()
+        return if (value.startsWith("[")) JSONArray(value) else JSONObject(value)
     }
 }
 
