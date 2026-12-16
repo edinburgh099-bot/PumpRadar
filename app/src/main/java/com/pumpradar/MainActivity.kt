@@ -156,14 +156,12 @@ private class MarketScanner(
                 val dayVolume = t.optDouble("q")
                 val dayTrades = t.optLong("n")
                 val dayChange = t.optDouble("P")
-                // Keep only coins already up at least 3% over the last 24 hours.
-                // Remove an existing candidate immediately if it falls below the threshold.
-                if (dayChange < 3.0) {
+                // Do not require a +3% daily pump: that can be too late for an early alert.
+                // Keep a stronger 24h liquidity floor instead.
+                if (dayVolume < 250_000.0 || dayTrades < 250) {
                     candidateTracks.remove(symbol)
                     continue
                 }
-                // Keep a basic liquidity floor to avoid the thinnest markets.
-                if (dayVolume < 100_000.0 || dayTrades < 100) continue
                 liquidPairs++
 
                 val price = t.optString("c").toDoubleOrNull() ?: continue
@@ -179,44 +177,50 @@ private class MarketScanner(
                     queue.addLast(Sample(now, price, quote, trades))
                 }
                 while (queue.isNotEmpty() && now - queue.peekFirst().time > 360_000L) queue.removeFirst()
-                if (queue.size < 5) continue
+                // Compare the latest 60-second activity with the preceding 60 seconds.
+                // This detects acceleration without waiting for a large daily gain.
+                if (queue.size < 60) continue
+                val latest = queue.peekLast() ?: continue
+                val previousWindow = queue.lastOrNull { now - it.time >= 120_000L } ?: continue
+                val recentWindow = queue.lastOrNull { now - it.time >= 60_000L } ?: continue
+                val recentQuote = (latest.quote - recentWindow.quote).coerceAtLeast(0.0)
+                val previousQuote = (recentWindow.quote - previousWindow.quote).coerceAtLeast(0.0)
+                val recentTrades = (latest.trades - recentWindow.trades).coerceAtLeast(0L)
+                val previousTrades = (recentWindow.trades - previousWindow.trades).coerceAtLeast(0L)
+                val quoteRatio = recentQuote / max(previousQuote, 1_000.0)
+                val tradeRatio = recentTrades.toDouble() / max(previousTrades.toDouble(), 3.0)
+                val move = (latest.price / recentWindow.price - 1.0) * 100.0
 
-                val first = queue.lastOrNull { now - it.time >= 4_500L } ?: continue
-                val quoteDelta = (quote - first.quote).coerceAtLeast(0.0)
-                val tradeDelta = (trades - first.trades).coerceAtLeast(0L)
-                val move = (price / first.price - 1.0) * 100.0
-                // Early-warning mode: activity must rise while price remains mostly flat.
-                // Exclude coins that have already made a sharp move.
-                if ((quoteDelta < 2_000.0 && tradeDelta < 5L) || move !in -0.20..0.35) continue
+                if ((recentQuote < 5_000.0 && recentTrades < 12L) ||
+                    (quoteRatio < 1.5 && tradeRatio < 1.5) ||
+                    move !in -0.10..1.50) continue
 
                 var score = 0
                 score += when {
-                    quoteDelta >= 50_000 -> 35
-                    quoteDelta >= 20_000 -> 30
-                    quoteDelta >= 8_000 -> 25
-                    quoteDelta >= 3_000 -> 18
-                    else -> 10
+                    quoteRatio >= 4.0 -> 35
+                    quoteRatio >= 2.5 -> 29
+                    quoteRatio >= 1.8 -> 23
+                    else -> 16
                 }
                 score += when {
-                    tradeDelta >= 50 -> 30
-                    tradeDelta >= 25 -> 25
-                    tradeDelta >= 10 -> 20
-                    tradeDelta >= 5 -> 14
-                    else -> 8
+                    tradeRatio >= 4.0 -> 30
+                    tradeRatio >= 2.5 -> 25
+                    tradeRatio >= 1.8 -> 20
+                    else -> 14
                 }
-                // Reward price stability before a breakout.
                 score += when {
-                    move in -0.05..0.12 -> 20
-                    move in -0.15..-0.05 || move in 0.12..0.25 -> 14
+                    move in 0.10..0.60 -> 20
+                    move in -0.10..0.10 -> 17
+                    move in 0.60..1.00 -> 13
                     else -> 8
                 }
                 score += when {
                     dayVolume >= 10_000_000 -> 15
                     dayVolume >= 3_000_000 -> 12
-                    dayVolume >= 1_000_000 -> 8
-                    else -> 4
+                    dayVolume >= 1_000_000 -> 9
+                    else -> 6
                 }
-                found.add(Signal(symbol, t.optString("c"), dayChange, dayVolume, tradeDelta, quoteDelta, move, score.coerceIn(0, 100)))
+                found.add(Signal(symbol, t.optString("c"), dayChange, dayVolume, recentTrades, recentQuote, move, score.coerceIn(0, 100)))
             }
 
             if (now - lastUiUpdate >= 1_000L) {
@@ -296,6 +300,7 @@ fun PumpRadarScreen() {
     var telegramStatus by remember { mutableStateOf("") }
     var autoScan by remember { mutableStateOf(true) }
     var lastTelegramNotification by remember { mutableLongStateOf(0L) }
+    val telegramCooldowns = remember { mutableMapOf<String, Long>() }
     val latestToken by rememberUpdatedState(token)
     val latestChatId by rememberUpdatedState(chatId)
 
@@ -323,17 +328,19 @@ fun PumpRadarScreen() {
                 signals = list
                 tracked = count
                 val now = System.currentTimeMillis()
-                val best = list.filter { it.score >= 68 }.maxByOrNull { it.score }
-                if (best != null && now - lastTelegramNotification >= 60_000L) {
+                val best = list.filter { it.score >= 68 }
+                    .sortedByDescending { it.score }
+                    .firstOrNull { now - (telegramCooldowns[it.symbol] ?: 0L) >= 300_000L }
+                if (best != null && now - lastTelegramNotification >= 60_000L &&
+                    latestToken.isNotBlank() && latestChatId.isNotBlank()) {
                     lastTelegramNotification = now
-                    val msg = "⚡ PumpRadar — ранний кандидат\\n${best.symbol}\\nОценка ранней активности: ${best.score}/100\\nИзменение за 5 сек: ${String.format(Locale.US, "%+.2f", best.move5s)}%\\nОборот за окно: ${String.format(Locale.US, "%.0f", best.quote5s)} USDT\\nСделок за окно: ${best.trades5s}\\nЦена: ${best.price} USDT\\nПроверь стакан и ликвидность вручную. Это не прогноз и не гарантия пампа."
-                    if (latestToken.isNotBlank() && latestChatId.isNotBlank()) {
-                        val t = latestToken.trim()
-                        val chat = latestChatId.trim()
-                        scope.launch {
-                            try { withContext(Dispatchers.IO) { sendTelegram(t, chat, msg) } }
-                            catch (e: Exception) { telegramStatus = "Ошибка Telegram: ${e.message}" }
-                        }
+                    telegramCooldowns[best.symbol] = now
+                    val msg = "⚡ PumpRadar — ускорение активности\\n${best.symbol}\\nОценка: ${best.score}/100\\nИзменение цены за 60 сек: ${String.format(Locale.US, "%+.2f", best.move5s)}%\\nОборот за 60 сек: ${String.format(Locale.US, "%.0f", best.quote5s)} USDT\\nСделок за 60 сек: ${best.trades5s}\\nЦена: ${best.price} USDT\\nПроверь стакан, спред и ликвидность. Сигнал не гарантирует памп."
+                    val t = latestToken.trim()
+                    val chat = latestChatId.trim()
+                    scope.launch {
+                        try { withContext(Dispatchers.IO) { sendTelegram(t, chat, msg) } }
+                        catch (e: Exception) { telegramStatus = "Ошибка Telegram: ${e.message}" }
                     }
                 }
             },
@@ -349,7 +356,7 @@ fun PumpRadarScreen() {
     )) {
         Column(Modifier.fillMaxSize().background(Color(0xFF0B1118)).padding(14.dp)) {
             Text("PUMP RADAR", fontSize = 26.sp, color = Color(0xFF35D07F))
-            Text("0.5 • Binance Spot • обновление списков раз в минуту", color = Color.LightGray, fontSize = 12.sp)
+            Text("0.6 • Binance Spot • поиск ускорения активности", color = Color.LightGray, fontSize = 12.sp)
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(if (autoScan) "Мониторинг рынка включён" else "Мониторинг выключен", color = Color.LightGray, fontSize = 12.sp)
@@ -368,7 +375,7 @@ fun PumpRadarScreen() {
                                 Text("Ранняя активность ${s.score}/100", color = if (s.score >= 75) Color(0xFF35D07F) else Color(0xFFFFC66D))
                             }
                             Text("Цена: ${s.price} USDT • 24ч: ${String.format(Locale.US, "%+.2f", s.dayChange)}%", color = Color.LightGray, fontSize = 11.sp)
-                            Text("За ~5 сек: +${String.format(Locale.US, "%.0f", s.quote5s)} USDT оборота • ${s.trades5s} сделок • цена ${String.format(Locale.US, "%+.2f", s.move5s)}%", color = Color(0xFFB9C7D5), fontSize = 11.sp)
+                            Text("За 60 сек: ${String.format(Locale.US, "%.0f", s.quote5s)} USDT оборота • ${s.trades5s} сделок • цена ${String.format(Locale.US, "%+.2f", s.move5s)}%", color = Color(0xFFB9C7D5), fontSize = 11.sp)
                             Text("Оборот 24ч: ${String.format(Locale.US, "%,.0f", s.dayVolume)} USDT. Проверь стакан, спред и новости.", color = Color.Gray, fontSize = 10.sp)
                         }
                     }
@@ -381,7 +388,7 @@ fun PumpRadarScreen() {
                 Text("Отправить тест в Telegram")
             }
             if (telegramStatus.isNotBlank()) Text(telegramStatus, color = Color(0xFFFFC66D), fontSize = 10.sp)
-            Text("Список кандидатов обновляется постоянно. Telegram присылает не более одного уведомления в минуту — о самом сильном кандидате с оценкой от 68/100. Это сигналы активности, а не гарантия пампа. Проверь стакан, спред и ликвидность. Приложение должно оставаться открытым.", color = Color(0xFFFFC66D), fontSize = 10.sp)
+            Text("Ищем ускорение объёма и сделок за последнюю минуту относительно предыдущей. Рост +3% за сутки больше не обязателен. Telegram: не чаще 1 сообщения в минуту, повторный сигнал по одной монете — не чаще 5 минут. Это ранние признаки активности, а не гарантия пампа. Приложение должно оставаться открытым.", color = Color(0xFFFFC66D), fontSize = 10.sp)
         }
     }
 }
