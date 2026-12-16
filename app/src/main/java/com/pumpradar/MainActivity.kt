@@ -50,7 +50,6 @@ data class Signal(
 )
 
 private data class Sample(val time: Long, val price: Double, val quote: Double, val trades: Long)
-private data class MinuteCandle(val open: Double, val close: Double, val quote: Double, val trades: Long)
 private data class CandidateTrack(var signal: Signal, var hits: Int, var lastSeen: Long)
 
 class MainActivity : ComponentActivity() {
@@ -61,7 +60,7 @@ class MainActivity : ComponentActivity() {
 }
 
 private class MarketScanner(
-    private val onUpdate: (List<Signal>, List<Signal>, Int) -> Unit,
+    private val onUpdate: (List<Signal>, Int) -> Unit,
     private val onStatus: (String) -> Unit
 ) {
     private val main = Handler(Looper.getMainLooper())
@@ -144,7 +143,6 @@ private class MarketScanner(
             receivedFrames++
             val now = System.currentTimeMillis()
             val found = ArrayList<Signal>()
-            val foundRising = ArrayList<Signal>()
             var usdtPairs = 0
             var liquidPairs = 0
             for (i in 0 until arr.length()) {
@@ -177,33 +175,6 @@ private class MarketScanner(
                 }
                 while (queue.isNotEmpty() && now - queue.peekFirst().time > 360_000L) queue.removeFirst()
                 if (queue.size < 5) continue
-
-                // Approximate one-minute candles from the live Binance ticker stream.
-                val minuteCandles = queue.groupBy { it.time / 60_000L }.toSortedMap().values.map { bucket ->
-                    val firstSample = bucket.first()
-                    val lastSample = bucket.last()
-                    MinuteCandle(firstSample.price, lastSample.price,
-                        (lastSample.quote - firstSample.quote).coerceAtLeast(0.0),
-                        (lastSample.trades - firstSample.trades).coerceAtLeast(0L))
-                }
-                if (minuteCandles.size >= 2) {
-                    val previous = minuteCandles[minuteCandles.size - 2]
-                    val current = minuteCandles.last()
-                    val volumeGrowing = current.quote >= previous.quote * 0.8 || current.trades >= previous.trades
-                    // Count consecutive green one-minute candles ending with the latest candle.
-                    var greenStreak = 0
-                    for (candle in minuteCandles.asReversed()) {
-                        if (candle.close > candle.open) greenStreak++ else break
-                    }
-                    if (greenStreak >= 3) {
-                        val streakStart = minuteCandles[minuteCandles.size - greenStreak]
-                        val streakMove = (current.close / streakStart.open - 1.0) * 100.0
-                        if (streakMove >= 3.0 && current.close > previous.close && volumeGrowing) {
-                            val candleScore = (55 + (streakMove * 8).toInt() + if (volumeGrowing) 10 else 0).coerceIn(0, 100)
-                            foundRising.add(Signal(symbol, t.optString("c"), dayChange, dayVolume, 0L, current.quote, streakMove, candleScore, streakMove, greenStreak, candleScore))
-                        }
-                    }
-                }
 
                 val first = queue.lastOrNull { now - it.time >= 4_500L } ?: continue
                 val quoteDelta = (quote - first.quote).coerceAtLeast(0.0)
@@ -263,11 +234,8 @@ private class MarketScanner(
                     .sortedWith(compareByDescending<CandidateTrack> { it.signal.score }.thenByDescending { it.hits })
                     .take(10)
                     .map { it.signal }
-                val risingResult = foundRising.distinctBy { it.symbol }
-                    .sortedWith(compareByDescending<Signal> { it.candleScore }.thenByDescending { it.candleMove })
-                    .take(10)
                 main.post {
-                    onUpdate(result, risingResult, liquidPairs)
+                    onUpdate(result, liquidPairs)
                     onStatus("Данные Binance получены • пар в потоке: ${arr.length()} • USDT: $usdtPairs • ликвидных: $liquidPairs • кадров: $receivedFrames")
                 }
             }
@@ -313,7 +281,6 @@ fun PumpRadarScreen() {
     val prefs = remember { context.getSharedPreferences("pumpradar_settings", 0) }
     val scope = rememberCoroutineScope()
     var signals by remember { mutableStateOf<List<Signal>>(emptyList()) }
-    var risingSignals by remember { mutableStateOf<List<Signal>>(emptyList()) }
     var status by remember { mutableStateOf("Запускаем потоковый сканер…") }
     var token by remember { mutableStateOf(prefs.getString("bot_token", "") ?: "") }
     var chatId by remember { mutableStateOf(prefs.getString("chat_id", "") ?: "") }
@@ -347,9 +314,8 @@ fun PumpRadarScreen() {
 
     DisposableEffect(autoScan) {
         val scanner = MarketScanner(
-            onUpdate = { list, risingList, count ->
+            onUpdate = { list, count ->
                 signals = list
-                risingSignals = risingList
                 tracked = count
                 val now = System.currentTimeMillis()
                 list.filter { it.score >= 68 }.forEach { s ->
@@ -389,8 +355,8 @@ fun PumpRadarScreen() {
             Text(status, color = Color(0xFFB9C7D5), fontSize = 11.sp)
             Text("Отслеживается пар: $tracked • кандидатов: ${signals.size}", color = Color(0xFF35D07F), fontSize = 11.sp)
             Spacer(Modifier.height(8.dp))
-            Text("Ранние кандидаты • до 10 монет", color = Color.White, fontSize = 17.sp)
-            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Text("Кандидаты на возможный памп • до 10 монет", color = Color.White, fontSize = 17.sp)
+            LazyColumn(Modifier.weight(1.8f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 items(signals, key = { it.symbol }) { s ->
                     Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF151F2B)), shape = RoundedCornerShape(12.dp)) {
                         Column(Modifier.fillMaxWidth().padding(11.dp)) {
@@ -405,22 +371,6 @@ fun PumpRadarScreen() {
                     }
                 }
             }
-            Spacer(Modifier.height(8.dp))
-            Text("Начали расти • до 10 монет", color = Color(0xFF35D07F), fontSize = 17.sp)
-            LazyColumn(Modifier.weight(0.8f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                items(risingSignals, key = { "rise_" + it.symbol }) { s ->
-                    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF183126)), shape = RoundedCornerShape(12.dp)) {
-                        Column(Modifier.fillMaxWidth().padding(10.dp)) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(s.symbol, color = Color.White)
-                                Text("Рост ${String.format(Locale.US, "%+.2f", s.candleMove)}%", color = Color(0xFF35D07F))
-                            }
-                            Text("Подтверждение: ${s.greenCandles} зелёных минутных свечей подряд • рост за серию ${String.format(Locale.US, "%+.2f", s.candleMove)}% • оценка ${s.candleScore}/100", color = Color.LightGray, fontSize = 11.sp)
-                            Text("Оборот 24ч: ${String.format(Locale.US, "%,.0f", s.dayVolume)} USDT. Проверь спред и стакан.", color = Color.Gray, fontSize = 10.sp)
-                        }
-                    }
-                }
-            }
             Text("Telegram уведомления", color = Color.White, fontSize = 16.sp)
             OutlinedTextField(token, { token = it }, label = { Text("Bot Token") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(chatId, { chatId = it }, label = { Text("Chat ID") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -428,7 +378,7 @@ fun PumpRadarScreen() {
                 Text("Отправить тест в Telegram")
             }
             if (telegramStatus.isNotBlank()) Text(telegramStatus, color = Color(0xFFFFC66D), fontSize = 10.sp)
-            Text("Списки обновляются раз в минуту. Для ранних кандидатов важны рост торговой активности и стабильная цена, без обязательного роста за 24ч на +5%. В разделе «Начали расти» нужны минимум 3 зелёные минутные свечи подряд и рост серии от +3%; рост +5%, +10% и выше также показывается. После запуска нужно время для накопления истории. Это фильтры активности, не гарантия дальнейшего роста. Приложение должно оставаться открытым.", color = Color(0xFFFFC66D), fontSize = 10.sp)
+            Text("Список обновляется раз в минуту. Здесь показываются ранние кандидаты: растут объём торгов и число сделок, а цена ещё относительно стабильна. Это сигналы повышенной активности, а не гарантия пампа. Перед покупкой проверь стакан, спред и ликвидность. Приложение должно оставаться открытым.", color = Color(0xFFFFC66D), fontSize = 10.sp)
         }
     }
 }
