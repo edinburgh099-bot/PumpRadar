@@ -88,7 +88,8 @@ class MainActivity : ComponentActivity() {
 
 private class MarketScanner(
     private val onUpdate: (List<Signal>, List<Signal>, Int) -> Unit,
-    private val onStatus: (String) -> Unit
+    private val onStatus: (String) -> Unit,
+    private val onSignal: (Signal) -> Unit
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val client = OkHttpClient.Builder()
@@ -313,6 +314,11 @@ private class MarketScanner(
                 val longResult = longFound
                     .sortedByDescending { it.score }
                     .take(10)
+                // Automatic Telegram alerts are emitted from the scanner; the service applies per-coin cooldown.
+                (pumpResult + longResult).distinctBy { it.symbol to it.stage }.forEach { signal ->
+                    if ((signal.stage == "LONG" && signal.score >= 50) ||
+                        (signal.stage != "LONG" && signal.score >= 45)) onSignal(signal)
+                }
                 main.post {
                     onUpdate(pumpResult, longResult, liquidPairs)
                     onStatus("Binance live • USDT: $usdtPairs • ликвидных: $liquidPairs • кадров: $receivedFrames")
@@ -326,6 +332,41 @@ private class MarketScanner(
 
 class MarketMonitorService : Service() {
     private var scanner: MarketScanner? = null
+    private val alertCooldownMs = 10 * 60 * 1000L
+
+    private fun sendSignalAlert(signal: Signal) {
+        val prefs = getSharedPreferences("pump_radar_settings", Context.MODE_PRIVATE)
+        val token = prefs.getString("bot_token", "").orEmpty().trim()
+        val chatId = prefs.getString("chat_id", "").orEmpty().trim()
+        if (token.isBlank() || chatId.isBlank()) return
+
+        val now = System.currentTimeMillis()
+        val key = "alert_${signal.symbol}_${signal.stage}"
+        val previous = prefs.getLong(key, 0L)
+        if (now - previous < alertCooldownMs) return
+        prefs.edit().putLong(key, now).apply()
+
+        val kind = if (signal.stage == "LONG") "ПЕРСПЕКТИВНЫЙ LONG" else "ВОЗМОЖНЫЙ ПАМП"
+        val message = buildString {
+            appendLine("🔎 PumpRadar • $kind")
+            appendLine("Монета: ${signal.symbol}")
+            appendLine("Оценка: ${signal.score}/100")
+            appendLine("Цена: ${signal.price} USDT")
+            appendLine("Изменение 1м: ${String.format(Locale.US, "%+.2f", signal.move1m)}% • 3м: ${String.format(Locale.US, "%+.2f", signal.move3m)}%")
+            appendLine("Объём: ${String.format(Locale.US, "%.1f", signal.volumeMultiplier)}× среднего")
+            appendLine("Оборот 24ч: ${String.format(Locale.US, "%,.0f", signal.dayVolume)} USDT")
+            appendLine("Стадия: ${signal.stage}")
+            append("Сигнал аналитический, не гарантия роста. Проверь график и риск перед входом.")
+        }
+        Thread {
+            try {
+                sendTelegram(token, chatId, message)
+            } catch (e: Exception) {
+                android.util.Log.e("PumpRadar", "Telegram alert failed: ${e.message}")
+                prefs.edit().putLong(key, previous).apply()
+            }
+        }.start()
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -354,7 +395,8 @@ class MarketMonitorService : Service() {
                     MarketState.longSignals = longs
                     MarketState.tracked = count
                 },
-                onStatus = { MarketState.status = it }
+                onStatus = { MarketState.status = it },
+                onSignal = { signal -> sendSignalAlert(signal) }
             ).also { it.start() }
         }
         return START_STICKY
