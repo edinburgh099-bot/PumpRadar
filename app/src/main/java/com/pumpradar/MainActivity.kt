@@ -156,8 +156,8 @@ private class MarketScanner(
                 val dayVolume = t.optDouble("q")
                 val dayTrades = t.optLong("n")
                 val dayChange = t.optDouble("P")
-                // Minimum filters: +7% daily move, $1M 24h quote volume and 500 trades.
-                if (dayChange <= 7.0 || dayVolume < 1_000_000.0 || dayTrades < 500) {
+                // Minimum filters: +5% daily move, $1M 24h quote volume and 500 trades.
+                if (dayChange <= 5.0 || dayVolume < 1_000_000.0 || dayTrades < 500) {
                     candidateTracks.remove(symbol)
                     continue
                 }
@@ -165,7 +165,7 @@ private class MarketScanner(
 
                 val price = t.optString("c").toDoubleOrNull() ?: continue
                 if (price <= 0.0) continue
-                // Show only coins already above +7% on the 24h ticker,
+                // Show only coins already above +5% on the 24h ticker,
                 // with enough real turnover and trade count to avoid illiquid noise.
                 val volumeScore = when {
                     dayVolume >= 20_000_000 -> 100
@@ -196,9 +196,9 @@ private class MarketScanner(
                 // Refresh the visible candidate list continuously while retaining candidates briefly.
                 candidateTracks.entries.removeAll { now - it.value.lastSeen > 180_000L }
                 val result = candidateTracks.values
-                    .filter { it.hits >= 2 && it.signal.dayChange > 7.0 }
+                    .filter { it.hits >= 2 && it.signal.dayChange > 5.0 }
                     .sortedWith(compareByDescending<CandidateTrack> { it.signal.score }.thenByDescending { it.hits })
-                    .take(10)
+                    .take(20)
                     .map { it.signal }
                 main.post {
                     onUpdate(result, liquidPairs)
@@ -267,7 +267,7 @@ fun PumpRadarScreen() {
     )) {
         Column(Modifier.fillMaxSize().background(Color(0xFF0B1118)).padding(14.dp)) {
             Text("PUMP RADAR", fontSize = 26.sp, color = Color(0xFF35D07F))
-            Text("0.7 • Binance Spot • рост от 7% + фильтр объёма", color = Color.LightGray, fontSize = 12.sp)
+            Text("0.8 • Binance Spot • рост от 5% + фильтр объёма", color = Color.LightGray, fontSize = 12.sp)
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(if (autoScan) "Мониторинг рынка включён" else "Мониторинг выключен", color = Color.LightGray, fontSize = 12.sp)
@@ -276,7 +276,7 @@ fun PumpRadarScreen() {
             Text(status, color = Color(0xFFB9C7D5), fontSize = 11.sp)
             Text("Отслеживается пар: $tracked • кандидатов: ${signals.size}", color = Color(0xFF35D07F), fontSize = 11.sp)
             Spacer(Modifier.height(8.dp))
-            Text("Монеты с ростом выше 7% • до 10 монет", color = Color.White, fontSize = 17.sp)
+            Text("Монеты с ростом от 5% • до 20 монет", color = Color.White, fontSize = 17.sp)
             LazyColumn(Modifier.weight(1.8f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 items(signals, key = { it.symbol }) { s ->
                     Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF151F2B)), shape = RoundedCornerShape(12.dp)) {
@@ -292,7 +292,7 @@ fun PumpRadarScreen() {
                     }
                 }
             }
-            Text("Фильтры: рост за 24ч > 7%, оборот за 24ч от 1 000 000 USDT, не менее 500 сделок. Список обновляется автоматически. Приложение должно оставаться открытым.", color = Color(0xFFFFC66D), fontSize = 10.sp)
+            Text("Фильтры: рост за 24ч от 5%, оборот за 24ч от 1 000 000 USDT, не менее 500 сделок. До 20 монет. Список обновляется автоматически. Приложение должно оставаться открытым.", color = Color(0xFFFFC66D), fontSize = 10.sp)
         }
     }
 }
