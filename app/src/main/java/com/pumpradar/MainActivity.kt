@@ -46,7 +46,12 @@ data class Signal(
     val score: Int,
     val candleMove: Double = 0.0,
     val greenCandles: Int = 0,
-    val candleScore: Int = 0
+    val candleScore: Int = 0,
+    val move1m: Double = 0.0,
+    val move3m: Double = 0.0,
+    val volumeMultiplier: Double = 0.0,
+    val breakout: Boolean = false,
+    val stage: String = "EARLY"
 )
 
 private data class Sample(val time: Long, val price: Double, val quote: Double, val trades: Long)
@@ -156,27 +161,47 @@ private class MarketScanner(
                 val dayVolume = t.optDouble("q")
                 val dayTrades = t.optLong("n")
                 val dayChange = t.optDouble("P")
-                // Minimum filters: +5% daily move, $1M 24h quote volume and 500 trades.
-                if (dayChange <= 5.0 || dayVolume < 1_000_000.0 || dayTrades < 500) {
+                // Keep only liquid USDT spot pairs; daily percentage change is NOT a filter.
+                if (dayVolume < 1_000_000.0 || dayTrades < 500) {
                     candidateTracks.remove(symbol)
+                    history.remove(symbol)
                     continue
                 }
                 liquidPairs++
 
                 val price = t.optString("c").toDoubleOrNull() ?: continue
                 if (price <= 0.0) continue
-                // Show only coins already above +5% on the 24h ticker,
-                // with enough real turnover and trade count to avoid illiquid noise.
-                val volumeScore = when {
-                    dayVolume >= 20_000_000 -> 100
-                    dayVolume >= 10_000_000 -> 90
-                    dayVolume >= 5_000_000 -> 80
-                    dayVolume >= 2_000_000 -> 70
-                    else -> 60
+
+                val samples = history.getOrPut(symbol) { ArrayDeque() }
+                samples.addLast(Sample(now, price, dayVolume, dayTrades))
+                while (samples.isNotEmpty() && now - samples.first.time > 420_000L) samples.removeFirst()
+                fun sampleAt(target: Long): Sample? = samples.lastOrNull { it.time <= target }
+                val oneMin = sampleAt(now - 60_000L) ?: continue
+                val threeMin = sampleAt(now - 180_000L) ?: continue
+                val fiveMin = sampleAt(now - 300_000L) ?: samples.firstOrNull() ?: continue
+                val quote1m = max(0.0, dayVolume - oneMin.quote)
+                val quote5m = max(0.0, dayVolume - fiveMin.quote)
+                val avgQuotePerMin = quote5m / max(1.0, (now - fiveMin.time) / 60_000.0)
+                val volumeMultiplier = if (avgQuotePerMin > 0.0) quote1m / avgQuotePerMin else 0.0
+                val move1m = (price / oneMin.price - 1.0) * 100.0
+                val move3m = (price / threeMin.price - 1.0) * 100.0
+                val localHigh = samples.filter { it.time >= now - 180_000L && it.time < now - 2_000L }
+                    .maxOfOrNull { it.price } ?: price
+                val breakout = price > localHigh
+                val early = volumeMultiplier >= 2.5 && move1m >= 0.4
+                val accelerating = volumeMultiplier >= 2.0 && move3m >= 1.0
+                if (!early && !accelerating) {
+                    candidateTracks.remove(symbol)
+                    continue
                 }
+                val confirmed = move3m >= 1.0 && move1m >= 0.4 && volumeMultiplier >= 2.5 && breakout
+                val volumeScore = (volumeMultiplier * 20.0 + max(0.0, move1m) * 8.0 +
+                    max(0.0, move3m) * 4.0 + if (breakout) 10.0 else 0.0).toInt().coerceIn(1, 100)
                 found.add(Signal(
                     symbol, t.optString("c"), dayChange, dayVolume,
-                    dayTrades, 0.0, 0.0, volumeScore
+                    dayTrades, quote1m, move1m, volumeScore,
+                    move1m, 0, volumeScore, move1m, move3m, volumeMultiplier,
+                    breakout, if (confirmed) "CONFIRMED" else "EARLY"
                 ))
             }
 
@@ -196,13 +221,13 @@ private class MarketScanner(
                 // Refresh the visible candidate list continuously while retaining candidates briefly.
                 candidateTracks.entries.removeAll { now - it.value.lastSeen > 180_000L }
                 val result = candidateTracks.values
-                    .filter { it.hits >= 2 && it.signal.dayChange > 5.0 }
+                    .filter { it.hits >= 2 }
                     .sortedWith(compareByDescending<CandidateTrack> { it.signal.score }.thenByDescending { it.hits })
                     .take(20)
                     .map { it.signal }
                 main.post {
                     onUpdate(result, liquidPairs)
-                    onStatus("Данные Binance получены • пар в потоке: ${arr.length()} • USDT: $usdtPairs • ликвидных: $liquidPairs • кадров: $receivedFrames")
+                    onStatus("Binance live • USDT: $usdtPairs • ликвидных: $liquidPairs • кадров: $receivedFrames")
                 }
             }
         } catch (e: Exception) {
@@ -242,6 +267,21 @@ private fun sendTelegram(token: String, chatId: String, message: String): String
 }
 
 @Composable
+private fun SignalCard(s: Signal) {
+    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF151F2B)), shape = RoundedCornerShape(12.dp)) {
+        Column(Modifier.fillMaxWidth().padding(10.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(s.symbol, color = Color.White)
+                Text("Сила: ${s.score}/100", color = if (s.stage == "CONFIRMED") Color(0xFF35D07F) else Color(0xFFFFC66D))
+            }
+            Text("Цена: ${s.price} USDT • 1м: ${String.format(Locale.US, "%+.2f", s.move1m)}% • 3м: ${String.format(Locale.US, "%+.2f", s.move3m)}%", color = Color.LightGray, fontSize = 11.sp)
+            Text("Объём 1м: ${String.format(Locale.US, "%.1f", s.volumeMultiplier)}× среднего • пробой: ${if (s.breakout) "да" else "нет"}", color = Color(0xFFB9C7D5), fontSize = 11.sp)
+            Text("Оборот 24ч: ${String.format(Locale.US, "%,.0f", s.dayVolume)} USDT", color = Color.Gray, fontSize = 10.sp)
+        }
+    }
+}
+
+@Composable
 fun PumpRadarScreen() {
     val context = LocalContext.current
     var signals by remember { mutableStateOf<List<Signal>>(emptyList()) }
@@ -267,7 +307,7 @@ fun PumpRadarScreen() {
     )) {
         Column(Modifier.fillMaxSize().background(Color(0xFF0B1118)).padding(14.dp)) {
             Text("PUMP RADAR", fontSize = 26.sp, color = Color(0xFF35D07F))
-            Text("0.8 • Binance Spot • рост от 5% + фильтр объёма", color = Color.LightGray, fontSize = 12.sp)
+            Text("0.9 • Binance Spot • раннее обнаружение импульса", color = Color.LightGray, fontSize = 12.sp)
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(if (autoScan) "Мониторинг рынка включён" else "Мониторинг выключен", color = Color.LightGray, fontSize = 12.sp)
@@ -276,23 +316,18 @@ fun PumpRadarScreen() {
             Text(status, color = Color(0xFFB9C7D5), fontSize = 11.sp)
             Text("Отслеживается пар: $tracked • кандидатов: ${signals.size}", color = Color(0xFF35D07F), fontSize = 11.sp)
             Spacer(Modifier.height(8.dp))
-            Text("Монеты с ростом от 5% • до 20 монет", color = Color.White, fontSize = 17.sp)
-            LazyColumn(Modifier.weight(1.8f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                items(signals, key = { it.symbol }) { s ->
-                    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF151F2B)), shape = RoundedCornerShape(12.dp)) {
-                        Column(Modifier.fillMaxWidth().padding(11.dp)) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(s.symbol, color = Color.White)
-                                Text("Объём: ${s.score}/100", color = if (s.score >= 80) Color(0xFF35D07F) else Color(0xFFFFC66D))
-                            }
-                            Text("Цена: ${s.price} USDT • 24ч: ${String.format(Locale.US, "%+.2f", s.dayChange)}%", color = Color.LightGray, fontSize = 11.sp)
-                            Text("Сделок за 24ч: ${s.trades5s}", color = Color(0xFFB9C7D5), fontSize = 11.sp)
-                            Text("Оборот 24ч: ${String.format(Locale.US, "%,.0f", s.dayVolume)} USDT. Проверь стакан, спред и новости.", color = Color.Gray, fontSize = 10.sp)
-                        }
-                    }
-                }
+            val earlySignals = signals.filter { it.stage == "EARLY" }
+            val confirmedSignals = signals.filter { it.stage == "CONFIRMED" }
+            Text("ВОЗМОЖНЫЙ ПАМП • ${earlySignals.size}", color = Color(0xFFFFC66D), fontSize = 17.sp)
+            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                items(earlySignals, key = { it.symbol }) { s -> SignalCard(s) }
             }
-            Text("Фильтры: рост за 24ч от 5%, оборот за 24ч от 1 000 000 USDT, не менее 500 сделок. До 20 монет. Список обновляется автоматически. Приложение должно оставаться открытым.", color = Color(0xFFFFC66D), fontSize = 10.sp)
+            Spacer(Modifier.height(6.dp))
+            Text("РОСТ НАЧАЛСЯ • ${confirmedSignals.size}", color = Color(0xFF35D07F), fontSize = 17.sp)
+            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                items(confirmedSignals, key = { it.symbol }) { s -> SignalCard(s) }
+            }
+            Text("Без фильтра +5% за сутки. Ликвидность: оборот 24ч от 1 млн USDT и 500 сделок. Ранний сигнал: объём за 1м ≥2,5× среднего и рост ≥0,4%; подтверждение: рост за 3м ≥1%, ускорение объёма и пробой локального максимума. До 20 монет суммарно. Нужна история наблюдений до 5 минут.", color = Color(0xFFFFC66D), fontSize = 10.sp)
         }
     }
 }
