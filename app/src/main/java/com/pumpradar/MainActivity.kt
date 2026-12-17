@@ -460,7 +460,7 @@ fun PumpRadarScreen() {
                 Switch(checked = autoScan, onCheckedChange = { autoScan = it })
             }
             Text(status, color = Color(0xFFB9C7D5), fontSize = 11.sp)
-            Text("Отслеживается пар: $tracked • кандидатов: ${signals.size}", color = Color(0xFF35D07F), fontSize = 11.sp)
+            Text("Отслеживается пар: $tracked • кандидатов: ${pumpSignals.size}", color = Color(0xFF35D07F), fontSize = 11.sp)
             Spacer(Modifier.height(8.dp))
             val earlySignals = pumpSignals.filter { it.stage == "EARLY" }
             val confirmedSignals = pumpSignals.filter { it.stage == "CONFIRMED" }
