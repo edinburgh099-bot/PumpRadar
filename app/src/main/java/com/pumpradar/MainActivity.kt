@@ -191,7 +191,7 @@ private class MarketScanner(
                 val early = volumeMultiplier >= 2.5 && move1m >= 0.4
                 val accelerating = volumeMultiplier >= 2.0 && move3m >= 1.0
                 if (!early && !accelerating) {
-                    candidateTracks.remove(symbol)
+                    // Keep a recently detected candidate visible; do not erase it on a brief pause.
                     continue
                 }
                 val confirmed = move3m >= 1.0 && move1m >= 0.4 && volumeMultiplier >= 2.5 && breakout
@@ -219,7 +219,7 @@ private class MarketScanner(
                     }
                 }
                 // Refresh the visible candidate list continuously while retaining candidates briefly.
-                candidateTracks.entries.removeAll { now - it.value.lastSeen > 180_000L }
+                candidateTracks.entries.removeAll { now - it.value.lastSeen > 90_000L }
                 val result = candidateTracks.values
                     .filter { it.hits >= 2 }
                     .sortedWith(compareByDescending<CandidateTrack> { it.signal.score }.thenByDescending { it.hits })
@@ -327,7 +327,7 @@ fun PumpRadarScreen() {
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 items(confirmedSignals, key = { it.symbol }) { s -> SignalCard(s) }
             }
-            Text("Без фильтра +5% за сутки. Ликвидность: оборот 24ч от 1 млн USDT и 500 сделок. Ранний сигнал: объём за 1м ≥2,5× среднего и рост ≥0,4%; подтверждение: рост за 3м ≥1%, ускорение объёма и пробой локального максимума. До 20 монет суммарно. Нужна история наблюдений до 5 минут.", color = Color(0xFFFFC66D), fontSize = 10.sp)
+            Text("Без фильтра +5% за сутки. Ликвидность: оборот 24ч от 1 млн USDT и 500 сделок. Ранний сигнал: объём за 1м ≥2,5× среднего и рост ≥0,4%; подтверждение: рост за 3м ≥1%, ускорение объёма и пробой локального максимума. После последнего сигнала монета остаётся в списке до 90 секунд. До 20 монет суммарно.", color = Color(0xFFFFC66D), fontSize = 10.sp)
         }
     }
 }
