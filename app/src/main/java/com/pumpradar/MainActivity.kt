@@ -208,9 +208,15 @@ private class MarketScanner(
                 val volumeMultiplier = if (avgQuotePerMin > 0.0) quote1m / avgQuotePerMin else 0.0
                 val move1m = (price / oneMin.price - 1.0) * 100.0
                 val move3m = (price / threeMin.price - 1.0) * 100.0
+                val thirtySec = sampleAt(now - 30_000L)
+                val move30s = thirtySec?.let { (price / it.price - 1.0) * 100.0 } ?: 0.0
                 val localHigh = samples.filter { it.time >= now - 180_000L && it.time < now - 2_000L }
                     .maxOfOrNull { it.price } ?: price
+                val pullbackFromHigh = if (localHigh > 0.0) (price / localHigh - 1.0) * 100.0 else 0.0
                 val breakout = price > localHigh
+                // Reject exhausted moves: falling short-term momentum or a deep pullback from the recent high.
+                val losingMomentum = move1m < -0.15 || move30s < -0.08 || pullbackFromHigh < -0.80
+                if (losingMomentum) candidateTracks.remove(symbol)
 
                 // Preliminary spot LONG ranking from public 24h ticker + short-term price/volume data.
                 // Directional buyer/seller flow and news sentiment are not yet connected.
@@ -264,13 +270,16 @@ private class MarketScanner(
                     ))
                 }
 
-                val early = volumeMultiplier >= 2.5 && move1m >= 0.4
-                val accelerating = volumeMultiplier >= 2.0 && move3m >= 1.0
-                if (!early && !accelerating) {
-                    // Keep a recently detected candidate visible; do not erase it on a brief pause.
-                    continue
-                }
-                val confirmed = move3m >= 1.0 && move1m >= 0.4 && volumeMultiplier >= 2.5 && breakout
+                // "Possible pump" means the move is starting now, not merely that it rose earlier.
+                // Require positive 1m and 30s momentum, rising turnover, and limited retracement.
+                val early = volumeMultiplier >= 2.2 && move1m >= 0.25 &&
+                    move30s >= 0.05 && pullbackFromHigh >= -0.60 && move3m in 0.0..3.5
+                val accelerating = volumeMultiplier >= 2.0 && move3m >= 0.5 &&
+                    move1m >= 0.20 && move30s >= 0.05 &&
+                    pullbackFromHigh >= -0.60 && move3m <= 4.0
+                if (losingMomentum || (!early && !accelerating)) continue
+                val confirmed = move3m >= 1.0 && move1m >= 0.4 &&
+                    move30s >= 0.10 && volumeMultiplier >= 2.5 && breakout
                 val volumeScore = (volumeMultiplier * 20.0 + max(0.0, move1m) * 8.0 +
                     max(0.0, move3m) * 4.0 + if (breakout) 10.0 else 0.0).toInt().coerceIn(1, 100)
                 found.add(Signal(
@@ -295,7 +304,7 @@ private class MarketScanner(
                     }
                 }
                 // Refresh the visible candidate list continuously while retaining candidates briefly.
-                candidateTracks.entries.removeAll { now - it.value.lastSeen > 90_000L }
+                candidateTracks.entries.removeAll { now - it.value.lastSeen > 300_000L }
                 val pumpResult = candidateTracks.values
                     .filter { it.hits >= 2 }
                     .sortedWith(compareByDescending<CandidateTrack> { it.signal.score }.thenByDescending { it.hits })
