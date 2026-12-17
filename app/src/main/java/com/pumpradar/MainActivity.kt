@@ -19,6 +19,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -313,7 +315,7 @@ private class MarketScanner(
     }
 }
 
-private class MarketMonitorService : Service() {
+class MarketMonitorService : Service() {
     private var scanner: MarketScanner? = null
 
     override fun onCreate() {
@@ -452,7 +454,7 @@ fun PumpRadarScreen() {
         primary = Color(0xFF35D07F), background = Color(0xFF0B1118),
         surface = Color(0xFF151F2B), onSurface = Color(0xFFE8F0F7)
     )) {
-        Column(Modifier.fillMaxSize().background(Color(0xFF0B1118)).padding(14.dp)) {
+        Column(Modifier.fillMaxSize().background(Color(0xFF0B1118)).verticalScroll(rememberScrollState()).padding(14.dp)) {
             Text("PUMP RADAR", fontSize = 26.sp, color = Color(0xFF35D07F))
             Text("1.0 • Binance Spot • Pump + LONG radar • фон", color = Color.LightGray, fontSize = 12.sp)
             Spacer(Modifier.height(8.dp))
@@ -466,13 +468,13 @@ fun PumpRadarScreen() {
             val earlySignals = pumpSignals.filter { it.stage == "EARLY" }
             val confirmedSignals = pumpSignals.filter { it.stage == "CONFIRMED" }
             Text("ВОЗМОЖНЫЙ ПАМП • ${pumpSignals.size}", color = Color(0xFFFFC66D), fontSize = 17.sp)
-            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                items(earlySignals + confirmedSignals, key = { it.symbol }) { s -> SignalCard(s) }
+            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                (earlySignals + confirmedSignals).forEach { s -> SignalCard(s) }
             }
             Spacer(Modifier.height(6.dp))
             Text("ПЕРСПЕКТИВНЫЙ LONG • ${longSignals.size}", color = Color(0xFF35D07F), fontSize = 17.sp)
-            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                items(longSignals, key = { it.symbol }) { s -> SignalCard(s) }
+            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                longSignals.forEach { s -> SignalCard(s) }
             }
             Spacer(Modifier.height(8.dp))
             Text("TELEGRAM • проверка связи", color = Color.White, fontSize = 15.sp)
