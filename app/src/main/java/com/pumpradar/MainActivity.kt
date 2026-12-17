@@ -329,11 +329,8 @@ class MarketMonitorService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val notification = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(this, CHANNEL_ID)
-        } else {
-            @Suppress("DEPRECATION") Notification.Builder(this)
-        }.setSmallIcon(android.R.drawable.stat_notify_sync)
+        val notification = Notification.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setContentTitle("PumpRadar работает")
             .setContentText("Сканирование Binance Spot продолжается в фоне")
             .setOngoing(true)
