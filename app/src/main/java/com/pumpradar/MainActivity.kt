@@ -1,10 +1,22 @@
 package com.pumpradar
 
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
+import android.os.IBinder
 import android.os.Handler
 import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -15,6 +27,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
@@ -57,6 +70,13 @@ data class Signal(
 private data class Sample(val time: Long, val price: Double, val quote: Double, val trades: Long)
 private data class CandidateTrack(var signal: Signal, var hits: Int, var lastSeen: Long)
 
+private object MarketState {
+    var pumpSignals by mutableStateOf<List<Signal>>(emptyList())
+    var longSignals by mutableStateOf<List<Signal>>(emptyList())
+    var status by mutableStateOf("Ожидаем данные Binance…")
+    var tracked by mutableIntStateOf(0)
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -65,7 +85,7 @@ class MainActivity : ComponentActivity() {
 }
 
 private class MarketScanner(
-    private val onUpdate: (List<Signal>, Int) -> Unit,
+    private val onUpdate: (List<Signal>, List<Signal>, Int) -> Unit,
     private val onStatus: (String) -> Unit
 ) {
     private val main = Handler(Looper.getMainLooper())
@@ -148,6 +168,7 @@ private class MarketScanner(
             receivedFrames++
             val now = System.currentTimeMillis()
             val found = ArrayList<Signal>()
+            val longFound = ArrayList<Signal>()
             var usdtPairs = 0
             var liquidPairs = 0
             for (i in 0 until arr.length()) {
@@ -188,6 +209,59 @@ private class MarketScanner(
                 val localHigh = samples.filter { it.time >= now - 180_000L && it.time < now - 2_000L }
                     .maxOfOrNull { it.price } ?: price
                 val breakout = price > localHigh
+
+                // Preliminary spot LONG ranking from public 24h ticker + short-term price/volume data.
+                // Directional buyer/seller flow and news sentiment are not yet connected.
+                val liquidityPoints = when {
+                    dayVolume >= 50_000_000.0 -> 20
+                    dayVolume >= 20_000_000.0 -> 17
+                    dayVolume >= 10_000_000.0 -> 14
+                    dayVolume >= 5_000_000.0 -> 11
+                    dayVolume >= 2_000_000.0 -> 8
+                    else -> 4
+                }
+                val activityPoints = when {
+                    dayTrades >= 500_000 -> 15
+                    dayTrades >= 200_000 -> 12
+                    dayTrades >= 100_000 -> 9
+                    dayTrades >= 30_000 -> 6
+                    else -> 2
+                }
+                val trendPoints = when {
+                    dayChange in 0.5..6.0 -> 15
+                    dayChange > 6.0 && dayChange <= 10.0 -> 10
+                    dayChange in 0.0..0.5 -> 8
+                    dayChange < 0.0 && dayChange >= -1.5 -> 5
+                    else -> 1
+                }
+                val momentumPoints = when {
+                    move3m >= 0.2 && move3m <= 1.8 -> 15
+                    move3m > 1.8 && move3m <= 3.0 -> 11
+                    move3m > 0.0 -> 8
+                    move3m >= -0.4 -> 5
+                    else -> 1
+                }
+                val volumePoints = when {
+                    volumeMultiplier >= 1.4 && volumeMultiplier <= 3.5 -> 15
+                    volumeMultiplier > 3.5 -> 10
+                    volumeMultiplier >= 1.0 -> 9
+                    else -> 3
+                }
+                val overextensionPenalty = when {
+                    dayChange > 15.0 || move3m > 5.0 -> 18
+                    dayChange > 10.0 || move3m > 3.5 -> 10
+                    else -> 0
+                }
+                val longScore = (liquidityPoints + activityPoints + trendPoints +
+                    momentumPoints + volumePoints + 15 - overextensionPenalty).coerceIn(0, 100)
+                if (longScore >= 38) {
+                    longFound.add(Signal(
+                        symbol, t.optString("c"), dayChange, dayVolume, dayTrades,
+                        quote1m, move1m, longScore, move1m, 0, longScore,
+                        move1m, move3m, volumeMultiplier, breakout, "LONG"
+                    ))
+                }
+
                 val early = volumeMultiplier >= 2.5 && move1m >= 0.4
                 val accelerating = volumeMultiplier >= 2.0 && move3m >= 1.0
                 if (!early && !accelerating) {
@@ -220,19 +294,76 @@ private class MarketScanner(
                 }
                 // Refresh the visible candidate list continuously while retaining candidates briefly.
                 candidateTracks.entries.removeAll { now - it.value.lastSeen > 90_000L }
-                val result = candidateTracks.values
+                val pumpResult = candidateTracks.values
                     .filter { it.hits >= 2 }
                     .sortedWith(compareByDescending<CandidateTrack> { it.signal.score }.thenByDescending { it.hits })
                     .take(20)
                     .map { it.signal }
+                val longResult = longFound
+                    .sortedByDescending { it.score }
+                    .take(10)
                 main.post {
-                    onUpdate(result, liquidPairs)
+                    onUpdate(pumpResult, longResult, liquidPairs)
                     onStatus("Binance live • USDT: $usdtPairs • ликвидных: $liquidPairs • кадров: $receivedFrames")
                 }
             }
         } catch (e: Exception) {
             main.post { onStatus("Ошибка обработки данных Binance: ${e.message ?: "неизвестный формат"}") }
         }
+    }
+}
+
+private class MarketMonitorService : Service() {
+    private var scanner: MarketScanner? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL_ID, "PumpRadar мониторинг", NotificationManager.IMPORTANCE_LOW)
+            )
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val notification = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION") Notification.Builder(this)
+        }.setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setContentTitle("PumpRadar работает")
+            .setContentText("Сканирование Binance Spot продолжается в фоне")
+            .setOngoing(true)
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .build()
+        startForeground(NOTIFICATION_ID, notification)
+
+        if (scanner == null) {
+            scanner = MarketScanner(
+                onUpdate = { pumps, longs, count ->
+                    MarketState.pumpSignals = pumps
+                    MarketState.longSignals = longs
+                    MarketState.tracked = count
+                },
+                onStatus = { MarketState.status = it }
+            ).also { it.start() }
+        }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        scanner?.stop()
+        scanner = null
+        MarketState.status = "Мониторинг остановлен."
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        private const val CHANNEL_ID = "pumpradar_monitor"
+        private const val NOTIFICATION_ID = 4101
     }
 }
 
@@ -284,21 +415,37 @@ private fun SignalCard(s: Signal) {
 @Composable
 fun PumpRadarScreen() {
     val context = LocalContext.current
-    var signals by remember { mutableStateOf<List<Signal>>(emptyList()) }
-    var status by remember { mutableStateOf("Запускаем потоковый сканер…") }
-    var tracked by remember { mutableIntStateOf(0) }
+    val pumpSignals = MarketState.pumpSignals
+    val longSignals = MarketState.longSignals
+    val status = MarketState.status
+    val tracked = MarketState.tracked
     var autoScan by remember { mutableStateOf(true) }
+    val prefs = remember { context.getSharedPreferences("pump_radar_settings", Context.MODE_PRIVATE) }
+    var telegramToken by remember { mutableStateOf(prefs.getString("bot_token", "") ?: "") }
+    var telegramChatId by remember { mutableStateOf(prefs.getString("chat_id", "") ?: "") }
+    var telegramStatus by remember { mutableStateOf("Telegram ещё не проверен") }
+    val scope = rememberCoroutineScope()
+    val notificationPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (!granted) telegramStatus = "Разреши уведомления Android, чтобы видеть работу службы."
+    }
 
-    DisposableEffect(autoScan) {
-        val scanner = MarketScanner(
-            onUpdate = { list, count ->
-                signals = list
-                tracked = count
-            },
-            onStatus = { status = it }
-        )
-        if (autoScan) scanner.start() else status = "Мониторинг выключен пользователем."
-        onDispose { scanner.stop() }
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+    LaunchedEffect(autoScan) {
+        val serviceIntent = Intent(context, MarketMonitorService::class.java)
+        if (autoScan) {
+            if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(serviceIntent)
+            else context.startService(serviceIntent)
+        } else {
+            context.stopService(serviceIntent)
+        }
     }
 
     MaterialTheme(colorScheme = darkColorScheme(
@@ -307,7 +454,7 @@ fun PumpRadarScreen() {
     )) {
         Column(Modifier.fillMaxSize().background(Color(0xFF0B1118)).padding(14.dp)) {
             Text("PUMP RADAR", fontSize = 26.sp, color = Color(0xFF35D07F))
-            Text("0.9 • Binance Spot • раннее обнаружение импульса", color = Color.LightGray, fontSize = 12.sp)
+            Text("1.0 • Binance Spot • Pump + LONG radar • фон", color = Color.LightGray, fontSize = 12.sp)
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(if (autoScan) "Мониторинг рынка включён" else "Мониторинг выключен", color = Color.LightGray, fontSize = 12.sp)
@@ -316,18 +463,61 @@ fun PumpRadarScreen() {
             Text(status, color = Color(0xFFB9C7D5), fontSize = 11.sp)
             Text("Отслеживается пар: $tracked • кандидатов: ${signals.size}", color = Color(0xFF35D07F), fontSize = 11.sp)
             Spacer(Modifier.height(8.dp))
-            val earlySignals = signals.filter { it.stage == "EARLY" }
-            val confirmedSignals = signals.filter { it.stage == "CONFIRMED" }
-            Text("ВОЗМОЖНЫЙ ПАМП • ${earlySignals.size}", color = Color(0xFFFFC66D), fontSize = 17.sp)
+            val earlySignals = pumpSignals.filter { it.stage == "EARLY" }
+            val confirmedSignals = pumpSignals.filter { it.stage == "CONFIRMED" }
+            Text("ВОЗМОЖНЫЙ ПАМП • ${pumpSignals.size}", color = Color(0xFFFFC66D), fontSize = 17.sp)
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                items(earlySignals, key = { it.symbol }) { s -> SignalCard(s) }
+                items(earlySignals + confirmedSignals, key = { it.symbol }) { s -> SignalCard(s) }
             }
             Spacer(Modifier.height(6.dp))
-            Text("РОСТ НАЧАЛСЯ • ${confirmedSignals.size}", color = Color(0xFF35D07F), fontSize = 17.sp)
+            Text("ПЕРСПЕКТИВНЫЙ LONG • ${longSignals.size}", color = Color(0xFF35D07F), fontSize = 17.sp)
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                items(confirmedSignals, key = { it.symbol }) { s -> SignalCard(s) }
+                items(longSignals, key = { it.symbol }) { s -> SignalCard(s) }
             }
-            Text("Без фильтра +5% за сутки. Ликвидность: оборот 24ч от 1 млн USDT и 500 сделок. Ранний сигнал: объём за 1м ≥2,5× среднего и рост ≥0,4%; подтверждение: рост за 3м ≥1%, ускорение объёма и пробой локального максимума. После последнего сигнала монета остаётся в списке до 90 секунд. До 20 монет суммарно.", color = Color(0xFFFFC66D), fontSize = 10.sp)
+            Spacer(Modifier.height(8.dp))
+            Text("TELEGRAM • проверка связи", color = Color.White, fontSize = 15.sp)
+            OutlinedTextField(
+                value = telegramToken, onValueChange = { telegramToken = it },
+                label = { Text("Bot Token") }, singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = telegramChatId, onValueChange = { telegramChatId = it },
+                label = { Text("Chat ID") }, singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        prefs.edit().putString("bot_token", telegramToken.trim())
+                            .putString("chat_id", telegramChatId.trim()).apply()
+                        telegramStatus = "Настройки сохранены на телефоне."
+                    }
+                ) { Text("СОХРАНИТЬ") }
+                Button(
+                    modifier = Modifier.weight(1f),
+                    enabled = telegramToken.isNotBlank() && telegramChatId.isNotBlank(),
+                    onClick = {
+                        telegramStatus = "Отправляем тестовое сообщение…"
+                        scope.launch {
+                            telegramStatus = withContext(Dispatchers.IO) {
+                                try {
+                                    sendTelegram(
+                                        telegramToken.trim(), telegramChatId.trim(),
+                                        "✅ PumpRadar: тест Telegram успешен. Binance Spot мониторинг работает."
+                                    )
+                                } catch (e: Exception) {
+                                    "Ошибка Telegram: ${e.message ?: "неизвестная ошибка"}"
+                                }
+                            }
+                        }
+                    }
+                ) { Text("ПРОВЕРИТЬ") }
+            }
+            Text(telegramStatus, color = Color(0xFFB9C7D5), fontSize = 11.sp)
+            Text("LONG-рейтинг пока предварительный: ликвидность, число сделок, 24ч динамика и краткосрочный импульс. Направленный поток покупок/продаж и анализ новостей будут подключены следующим этапом; высокий балл не гарантирует рост.", color = Color(0xFFFFC66D), fontSize = 10.sp)
         }
     }
 }
