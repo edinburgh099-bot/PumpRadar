@@ -19,4 +19,6 @@ Create a bot with BotFather, obtain your bot token, then send a message to the b
 ## Limitations
 - The real-time trade-flow stream is subscribed only for the current shortlist to keep connections and traffic bounded.
 - Public RSS/news and social-source correlation are not included in this build yet; they are a separate next stage.
-This is an initial build. It does not guarantee advance detection of pumps, detect coordinated manipulation, or execute trades. Keep API tokens private.
+This build is experimental. It does not guarantee advance detection of pumps, detect coordinated manipulation, or execute trades. Keep API tokens private.
+
+Build target: version 1.2.0 (debug APK).
