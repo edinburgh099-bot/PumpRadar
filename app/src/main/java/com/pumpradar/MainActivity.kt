@@ -292,6 +292,8 @@ private class MarketScanner(
                 val quote5m = quote5mDelta
                 val avgQuotePerMin = quote5m / max(1.0, (now - fiveMin.time) / 60_000.0)
                 val volumeMultiplier = if (avgQuotePerMin > 0.0) quote1m / avgQuotePerMin else 0.0
+                val (buyRatio, flowTrades) = buyerFlow(symbol, now)
+                val buyerFlowOkay = flowTrades < 5 || buyRatio >= 0.52
                 val move1m = (price / oneMin.price - 1.0) * 100.0
                 val move3m = (price / threeMin.price - 1.0) * 100.0
                 val thirtySec = sampleAt(now - 30_000L)
@@ -353,7 +355,7 @@ private class MarketScanner(
 
                 // Long is an ENTRY signal, not a general popularity/liquidity ranking.
                 // Exclude coins whose impulse is already extended or losing strength.
-                val longEntryEligible = !losingMomentum &&
+                val longEntryEligible = !losingMomentum && buyerFlowOkay &&
                     dayChange <= 12.0 &&
                     move1m in 0.20..1.30 &&
                     move30s >= 0.08 &&
@@ -368,16 +370,16 @@ private class MarketScanner(
                     longFound.add(Signal(
                         symbol, t.optString("c"), dayChange, dayVolume, dayTrades,
                         quote1m, move1m, entryScore, move1m, 0, entryScore,
-                        move1m, move3m, volumeMultiplier, breakout, "LONG"
+                        move1m, move3m, volumeMultiplier, breakout, "LONG", buyRatio, flowTrades
                     ))
                 }
 
                 // "Possible pump" means the move is starting now, not merely that it rose earlier.
                 // Require positive 1m and 30s momentum, rising turnover, and limited retracement.
-                val early = volumeMultiplier >= 2.0 && move1m in 0.20..1.30 &&
+                val early = buyerFlowOkay && volumeMultiplier >= 2.0 && move1m in 0.20..1.30 &&
                     move30s >= 0.08 && pullbackFromHigh >= -0.35 &&
                     move3m in 0.0..2.5 && dayChange <= 12.0 && breakout
-                val accelerating = volumeMultiplier >= 1.8 && move3m in 0.25..2.5 &&
+                val accelerating = buyerFlowOkay && volumeMultiplier >= 1.8 && move3m in 0.25..2.5 &&
                     move1m in 0.20..1.30 && move30s >= 0.08 &&
                     pullbackFromHigh >= -0.35 && dayChange <= 12.0 && breakout
                 if (losingMomentum || (!early && !accelerating)) {
@@ -392,7 +394,7 @@ private class MarketScanner(
                     symbol, t.optString("c"), dayChange, dayVolume,
                     dayTrades, quote1m, move1m, volumeScore,
                     move1m, 0, volumeScore, move1m, move3m, volumeMultiplier,
-                    breakout, if (confirmed) "CONFIRMED" else "EARLY"
+                    breakout, if (confirmed) "CONFIRMED" else "EARLY", buyRatio, flowTrades
                 ))
             }
 
@@ -427,6 +429,7 @@ private class MarketScanner(
                     .distinctBy { it.symbol }
                     .sortedByDescending { it.score }
                     .take(10)
+                refreshFlowSubscriptions((pumpResult.map { it.symbol } + longResult.map { it.symbol }).toSet())
                 // Automatic Telegram alerts are emitted from the scanner; the service applies per-coin cooldown.
                 (pumpResult + longResult).distinctBy { it.symbol to it.stage }.forEach { signal ->
                     if ((signal.stage == "LONG" && signal.score >= 50) ||
@@ -571,6 +574,7 @@ private fun SignalCard(s: Signal) {
             Text("Цена: ${s.price} USDT • 1м: ${String.format(Locale.US, "%+.2f", s.move1m)}% • 3м: ${String.format(Locale.US, "%+.2f", s.move3m)}%", color = Color.LightGray, fontSize = 11.sp)
             Text("Объём 1м: ${String.format(Locale.US, "%.1f", s.volumeMultiplier)}× среднего • пробой: ${if (s.breakout) "да" else "нет"}", color = Color(0xFFB9C7D5), fontSize = 11.sp)
             Text("Оборот 24ч: ${String.format(Locale.US, "%,.0f", s.dayVolume)} USDT", color = Color.Gray, fontSize = 10.sp)
+            Text(if (s.flowTrades >= 5 && s.buyRatio >= 0.0) "Покупки агрессора: ${String.format(Locale.US, "%.0f", s.buyRatio * 100)}% • сделок: ${s.flowTrades}" else "Поток сделок: собираем данные (${s.flowTrades})", color = Color(0xFFB9C7D5), fontSize = 10.sp)
         }
     }
 }
