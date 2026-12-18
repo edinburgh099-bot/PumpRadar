@@ -308,8 +308,8 @@ private class MarketScanner(
                     candidateTracks[symbol]?.let { it.signal = it.signal.copy(stage = "WEAKENING") }
                 }
 
-                // Preliminary spot LONG ranking from public 24h ticker + short-term price/volume data.
-                // Directional buyer/seller flow and news sentiment are not yet connected.
+                // Preliminary spot LONG ranking: ticker momentum plus real-time taker-side flow when enough trades are available.
+                // News and social-source correlation remain the next stage.
                 val liquidityPoints = when {
                     dayVolume >= 50_000_000.0 -> 20
                     dayVolume >= 20_000_000.0 -> 17
@@ -470,6 +470,7 @@ class MarketMonitorService : Service() {
             appendLine("Цена: ${signal.price} USDT")
             appendLine("Изменение 1м: ${String.format(Locale.US, "%+.2f", signal.move1m)}% • 3м: ${String.format(Locale.US, "%+.2f", signal.move3m)}%")
             appendLine("Объём: ${String.format(Locale.US, "%.1f", signal.volumeMultiplier)}× среднего")
+            if (signal.flowTrades >= 5 && signal.buyRatio >= 0.0) appendLine("Агрессивные покупки: ${String.format(Locale.US, "%.0f", signal.buyRatio * 100)}% (${signal.flowTrades} сделок)")
             appendLine("Оборот 24ч: ${String.format(Locale.US, "%,.0f", signal.dayVolume)} USDT")
             appendLine("Стадия: ${signal.stage}")
             append("Сигнал аналитический, не гарантия роста. Проверь график и риск перед входом.")
