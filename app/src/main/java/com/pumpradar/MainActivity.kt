@@ -186,7 +186,7 @@ private class MarketScanner(
                 val dayTrades = t.optLong("n")
                 val dayChange = t.optDouble("P")
                 // Keep only liquid USDT spot pairs; daily percentage change is NOT a filter.
-                if (dayVolume < 1_000_000.0 || dayTrades < 500) {
+                if (dayVolume < 2_000_000.0 || dayTrades < 1_000) {
                     candidateTracks.remove(symbol)
                     history.remove(symbol)
                     continue
@@ -349,7 +349,7 @@ private class MarketScanner(
 
 class MarketMonitorService : Service() {
     private var scanner: MarketScanner? = null
-    private val alertCooldownMs = 10 * 60 * 1000L
+    private val alertCooldownMs = 30 * 60 * 1000L
 
     private fun sendSignalAlert(signal: Signal) {
         val prefs = getSharedPreferences("pump_radar_settings", Context.MODE_PRIVATE)
@@ -521,7 +521,7 @@ fun PumpRadarScreen() {
     )) {
         Column(Modifier.fillMaxSize().background(Color(0xFF0B1118)).verticalScroll(rememberScrollState()).padding(14.dp)) {
             Text("PUMP RADAR", fontSize = 26.sp, color = Color(0xFF35D07F))
-            Text("1.0 • Binance Spot • Pump + LONG radar • фон", color = Color.LightGray, fontSize = 12.sp)
+            Text("1.1 • Binance Spot • Pump + LONG radar • фон", color = Color.LightGray, fontSize = 12.sp)
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(if (autoScan) "Мониторинг рынка включён" else "Мониторинг выключен", color = Color.LightGray, fontSize = 12.sp)
