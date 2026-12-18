@@ -174,6 +174,7 @@ private class MarketScanner(
             val longFound = ArrayList<Signal>()
             var usdtPairs = 0
             var liquidPairs = 0
+            var warmedPairs = 0
             for (i in 0 until arr.length()) {
                 val t = arr.optJSONObject(i) ?: continue
                 val symbol = t.optString("s")
@@ -202,9 +203,15 @@ private class MarketScanner(
                 fun sampleAt(target: Long): Sample? = samples.lastOrNull { it.time <= target }
                 val oneMin = sampleAt(now - 60_000L) ?: continue
                 val threeMin = sampleAt(now - 180_000L) ?: continue
+                warmedPairs++
                 val fiveMin = sampleAt(now - 300_000L) ?: samples.firstOrNull() ?: continue
-                val quote1m = max(0.0, dayVolume - oneMin.quote)
-                val quote5m = max(0.0, dayVolume - fiveMin.quote)
+                // The 24h quote volume is a rolling value. A negative delta means the window rolled
+                // or the sample baseline is inconsistent; do not turn that into a fake zero-volume signal.
+                val quote1mDelta = dayVolume - oneMin.quote
+                val quote5mDelta = dayVolume - fiveMin.quote
+                if (quote1mDelta < 0.0 || quote5mDelta < 0.0) continue
+                val quote1m = quote1mDelta
+                val quote5m = quote5mDelta
                 val avgQuotePerMin = quote5m / max(1.0, (now - fiveMin.time) / 60_000.0)
                 val volumeMultiplier = if (avgQuotePerMin > 0.0) quote1m / avgQuotePerMin else 0.0
                 val move1m = (price / oneMin.price - 1.0) * 100.0
@@ -217,7 +224,9 @@ private class MarketScanner(
                 val breakout = price > localHigh
                 // Reject exhausted moves: falling short-term momentum or a deep pullback from the recent high.
                 val losingMomentum = move1m < -0.15 || move30s < -0.08 || pullbackFromHigh < -0.80
-                if (losingMomentum) candidateTracks.remove(symbol)
+                if (losingMomentum) {
+                    candidateTracks[symbol]?.let { it.signal = it.signal.copy(stage = "WEAKENING") }
+                }
 
                 // Preliminary spot LONG ranking from public 24h ticker + short-term price/volume data.
                 // Directional buyer/seller flow and news sentiment are not yet connected.
@@ -293,7 +302,10 @@ private class MarketScanner(
                 val accelerating = volumeMultiplier >= 1.8 && move3m in 0.25..2.5 &&
                     move1m in 0.20..1.30 && move30s >= 0.08 &&
                     pullbackFromHigh >= -0.35 && dayChange <= 12.0 && breakout
-                if (losingMomentum || (!early && !accelerating)) continue
+                if (losingMomentum || (!early && !accelerating)) {
+                    candidateTracks[symbol]?.let { it.signal = it.signal.copy(stage = "WEAKENING") }
+                    continue
+                }
                 val confirmed = move3m >= 1.0 && move1m >= 0.4 &&
                     move30s >= 0.10 && volumeMultiplier >= 2.5 && breakout
                 val volumeScore = (volumeMultiplier * 20.0 + max(0.0, move1m) * 8.0 +
@@ -321,7 +333,13 @@ private class MarketScanner(
                 }
                 // Refresh the visible candidate list continuously while retaining candidates briefly.
                 // Keep a signal visible briefly, but do not leave stale/finished pumps on screen.
-                candidateTracks.entries.removeAll { now - it.value.lastSeen > 90_000L }
+                // Keep the card briefly to avoid flicker, but mark stale momentum as weakening.
+                candidateTracks.values.forEach { track ->
+                    if (now - track.lastSeen > 8_000L && track.signal.stage != "WEAKENING") {
+                        track.signal = track.signal.copy(stage = "WEAKENING")
+                    }
+                }
+                candidateTracks.entries.removeAll { now - it.value.lastSeen > 30_000L }
                 val pumpResult = candidateTracks.values
                     .filter { it.hits >= 2 }
                     .sortedWith(compareByDescending<CandidateTrack> { it.signal.score }.thenByDescending { it.hits })
@@ -334,11 +352,11 @@ private class MarketScanner(
                 // Automatic Telegram alerts are emitted from the scanner; the service applies per-coin cooldown.
                 (pumpResult + longResult).distinctBy { it.symbol to it.stage }.forEach { signal ->
                     if ((signal.stage == "LONG" && signal.score >= 50) ||
-                        (signal.stage != "LONG" && signal.score >= 45)) onSignal(signal)
+                        ((signal.stage == "EARLY" || signal.stage == "CONFIRMED") && signal.score >= 45)) onSignal(signal)
                 }
                 main.post {
                     onUpdate(pumpResult, longResult, liquidPairs)
-                    onStatus("Binance live • USDT: $usdtPairs • ликвидных: $liquidPairs • кадров: $receivedFrames")
+                    onStatus("Binance live • USDT: $usdtPairs • ликвидных: $liquidPairs • история готова: $warmedPairs • кадров: $receivedFrames")
                 }
             }
         } catch (e: Exception) {
@@ -470,7 +488,7 @@ private fun SignalCard(s: Signal) {
         Column(Modifier.fillMaxWidth().padding(10.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(s.symbol, color = Color.White)
-                Text("Сила: ${s.score}/100", color = if (s.stage == "CONFIRMED") Color(0xFF35D07F) else Color(0xFFFFC66D))
+                Text("${if (s.stage == "WEAKENING") "ОСЛАБЕВАЕТ • " else ""}Сила: ${s.score}/100", color = when (s.stage) { "CONFIRMED" -> Color(0xFF35D07F); "WEAKENING" -> Color.Gray; else -> Color(0xFFFFC66D) })
             }
             Text("Цена: ${s.price} USDT • 1м: ${String.format(Locale.US, "%+.2f", s.move1m)}% • 3м: ${String.format(Locale.US, "%+.2f", s.move3m)}%", color = Color.LightGray, fontSize = 11.sp)
             Text("Объём 1м: ${String.format(Locale.US, "%.1f", s.volumeMultiplier)}× среднего • пробой: ${if (s.breakout) "да" else "нет"}", color = Color(0xFFB9C7D5), fontSize = 11.sp)
@@ -521,7 +539,7 @@ fun PumpRadarScreen() {
     )) {
         Column(Modifier.fillMaxSize().background(Color(0xFF0B1118)).verticalScroll(rememberScrollState()).padding(14.dp)) {
             Text("PUMP RADAR", fontSize = 26.sp, color = Color(0xFF35D07F))
-            Text("1.1 • Binance Spot • Pump + LONG radar • фон", color = Color.LightGray, fontSize = 12.sp)
+            Text("1.2 • Binance Spot • Pump + LONG radar • фон", color = Color.LightGray, fontSize = 12.sp)
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(if (autoScan) "Мониторинг рынка включён" else "Мониторинг выключен", color = Color.LightGray, fontSize = 12.sp)
@@ -532,9 +550,11 @@ fun PumpRadarScreen() {
             Spacer(Modifier.height(8.dp))
             val earlySignals = pumpSignals.filter { it.stage == "EARLY" }
             val confirmedSignals = pumpSignals.filter { it.stage == "CONFIRMED" }
+            val weakeningSignals = pumpSignals.filter { it.stage == "WEAKENING" }
             Text("ВОЗМОЖНЫЙ ПАМП • ${pumpSignals.size}", color = Color(0xFFFFC66D), fontSize = 17.sp)
             Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 (earlySignals + confirmedSignals).forEach { s -> SignalCard(s) }
+                weakeningSignals.forEach { s -> SignalCard(s) }
             }
             Spacer(Modifier.height(6.dp))
             Text("ПЕРСПЕКТИВНЫЙ LONG • ${longSignals.size}", color = Color(0xFF35D07F), fontSize = 17.sp)
@@ -584,7 +604,7 @@ fun PumpRadarScreen() {
                 ) { Text("ПРОВЕРИТЬ") }
             }
             Text(telegramStatus, color = Color(0xFFB9C7D5), fontSize = 11.sp)
-            Text("LONG-рейтинг пока предварительный: ликвидность, число сделок, 24ч динамика и краткосрочный импульс. Направленный поток покупок/продаж и анализ новостей будут подключены следующим этапом; высокий балл не гарантирует рост.", color = Color(0xFFFFC66D), fontSize = 10.sp)
+            Text("LONG-рейтинг предварительный. Для подтверждения потока покупателей/продавцов и анализа новостей нужны отдельные публичные потоки; высокий балл не гарантирует рост.", color = Color(0xFFFFC66D), fontSize = 10.sp)
         }
     }
 }
