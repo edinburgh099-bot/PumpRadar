@@ -171,6 +171,73 @@ private class MarketScanner(
         main.postDelayed({ if (!stopped) connect() }, 5000)
     }
 
+    // Subscribe only to current candidates, keeping the real-time trade feed bounded.
+    private fun connectFlow() {
+        if (stopped) return
+        val request = Request.Builder().url("wss://stream.binance.com:443/ws").build()
+        flowSocket = client.newWebSocket(request, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                sendFlowSubscription(webSocket, "SUBSCRIBE", desiredFlowSymbols)
+            }
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                try {
+                    val event = JSONObject(text)
+                    if (event.optString("e") != "aggTrade") return
+                    val symbol = event.optString("s")
+                    val price = event.optString("p").toDoubleOrNull() ?: return
+                    val quantity = event.optString("q").toDoubleOrNull() ?: return
+                    if (symbol.isBlank() || price <= 0.0 || quantity <= 0.0) return
+                    val sample = TradeFlowSample(
+                        event.optLong("T", System.currentTimeMillis()),
+                        price * quantity,
+                        !event.optBoolean("m", true)
+                    )
+                    synchronized(flowLock) {
+                        val queue = flowHistory.getOrPut(symbol) { ArrayDeque() }
+                        queue.addLast(sample)
+                        val cutoff = System.currentTimeMillis() - 60_000L
+                        while (queue.isNotEmpty() && queue.first.time < cutoff) queue.removeFirst()
+                    }
+                } catch (_: Exception) { }
+            }
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (!stopped) main.postDelayed({ connectFlow() }, 7000)
+            }
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (!stopped) main.postDelayed({ connectFlow() }, 7000)
+            }
+        })
+    }
+
+    private fun sendFlowSubscription(webSocket: WebSocket, method: String, symbols: Set<String>) {
+        if (symbols.isEmpty()) return
+        val params = JSONArray()
+        symbols.forEach { params.put(it.lowercase(Locale.US) + "@aggTrade") }
+        val payload = JSONObject().put("method", method).put("params", params).put("id", flowRequestId++)
+        webSocket.send(payload.toString())
+    }
+
+    private fun refreshFlowSubscriptions(symbols: Set<String>) {
+        val next = symbols.take(30).toSet()
+        val previous = desiredFlowSymbols
+        val added = next - previous
+        val removed = previous - next
+        desiredFlowSymbols = next
+        val ws = flowSocket ?: return
+        sendFlowSubscription(ws, "UNSUBSCRIBE", removed)
+        sendFlowSubscription(ws, "SUBSCRIBE", added)
+    }
+
+    private fun buyerFlow(symbol: String, now: Long): Pair<Double, Int> = synchronized(flowLock) {
+        val queue = flowHistory[symbol] ?: return@synchronized (-1.0 to 0)
+        val cutoff = now - 30_000L
+        while (queue.isNotEmpty() && queue.first.time < cutoff) queue.removeFirst()
+        val recent = queue.toList()
+        val total = recent.sumOf { it.quote }
+        val buys = recent.filter { it.buyerAggressor }.sumOf { it.quote }
+        if (total <= 0.0) (-1.0 to recent.size) else (buys / total to recent.size)
+    }
+
     private fun process(raw: String) {
         try {
             val root = JSONObjectOrArray.parse(raw)
