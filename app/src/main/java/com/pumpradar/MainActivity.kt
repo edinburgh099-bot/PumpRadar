@@ -276,8 +276,8 @@ private class MarketScanner(
                     pullbackFromHigh >= -0.35
                 if (longEntryEligible) {
                     val entryScore = (longScore + 8 +
-                        if (move1m >= 0.35 && move1m <= 0.90) 5 else 0 +
-                        if (volumeMultiplier in 2.0..4.0) 5 else 0).coerceIn(1, 100)
+                        (if (move1m >= 0.35 && move1m <= 0.90) 5 else 0) +
+                        (if (volumeMultiplier in 2.0..4.0) 5 else 0)).coerceIn(1, 100)
                     longFound.add(Signal(
                         symbol, t.optString("c"), dayChange, dayVolume, dayTrades,
                         quote1m, move1m, entryScore, move1m, 0, entryScore,
