@@ -66,10 +66,13 @@ data class Signal(
     val move3m: Double = 0.0,
     val volumeMultiplier: Double = 0.0,
     val breakout: Boolean = false,
-    val stage: String = "EARLY"
+    val stage: String = "EARLY",
+    val buyRatio: Double = -1.0,
+    val flowTrades: Int = 0
 )
 
 private data class Sample(val time: Long, val price: Double, val quote: Double, val trades: Long)
+private data class TradeFlowSample(val time: Long, val quote: Double, val buyerAggressor: Boolean)
 private data class CandidateTrack(var signal: Signal, var hits: Int, var lastSeen: Long)
 
 private object MarketState {
@@ -101,6 +104,11 @@ private class MarketScanner(
     private val candidateTracks = HashMap<String, CandidateTrack>()
     @Volatile private var stopped = false
     private var socket: WebSocket? = null
+    private var flowSocket: WebSocket? = null
+    private val flowHistory = HashMap<String, ArrayDeque<TradeFlowSample>>()
+    private val flowLock = Any()
+    @Volatile private var desiredFlowSymbols: Set<String> = emptySet()
+    private var flowRequestId = 100
     private var endpointIndex = 0
     private val endpoints = listOf(
         "wss://stream.binance.com:443/ws/!ticker_1d@arr",
@@ -113,12 +121,15 @@ private class MarketScanner(
     fun start() {
         stopped = false
         connect()
+        connectFlow()
     }
 
     fun stop() {
         stopped = true
         socket?.close(1000, "App closed")
         socket = null
+        flowSocket?.close(1000, "App closed")
+        flowSocket = null
         client.dispatcher.executorService.shutdown()
     }
 
