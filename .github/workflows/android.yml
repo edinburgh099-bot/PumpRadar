@@ -1,7 +1,7 @@
 name: Android APK
 on:
   push:
-    branches: [ main ]
+    branches: [ main, pumpradar-v1.1-improvements ]
   workflow_dispatch:
 permissions:
   contents: read
