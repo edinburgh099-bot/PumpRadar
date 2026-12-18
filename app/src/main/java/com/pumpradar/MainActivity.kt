@@ -263,21 +263,36 @@ private class MarketScanner(
                 }
                 val longScore = (liquidityPoints + activityPoints + trendPoints +
                     momentumPoints + volumePoints + 15 - overextensionPenalty).coerceIn(0, 100)
-                if (longScore >= 38) {
+
+                // Long is an ENTRY signal, not a general popularity/liquidity ranking.
+                // Exclude coins whose impulse is already extended or losing strength.
+                val longEntryEligible = !losingMomentum &&
+                    dayChange <= 12.0 &&
+                    move1m in 0.20..1.30 &&
+                    move30s >= 0.08 &&
+                    move3m in 0.25..2.50 &&
+                    volumeMultiplier in 1.8..5.5 &&
+                    breakout &&
+                    pullbackFromHigh >= -0.35
+                if (longEntryEligible) {
+                    val entryScore = (longScore + 8 +
+                        if (move1m >= 0.35 && move1m <= 0.90) 5 else 0 +
+                        if (volumeMultiplier in 2.0..4.0) 5 else 0).coerceIn(1, 100)
                     longFound.add(Signal(
                         symbol, t.optString("c"), dayChange, dayVolume, dayTrades,
-                        quote1m, move1m, longScore, move1m, 0, longScore,
+                        quote1m, move1m, entryScore, move1m, 0, entryScore,
                         move1m, move3m, volumeMultiplier, breakout, "LONG"
                     ))
                 }
 
                 // "Possible pump" means the move is starting now, not merely that it rose earlier.
                 // Require positive 1m and 30s momentum, rising turnover, and limited retracement.
-                val early = volumeMultiplier >= 2.2 && move1m >= 0.25 &&
-                    move30s >= 0.05 && pullbackFromHigh >= -0.60 && move3m in 0.0..3.5
-                val accelerating = volumeMultiplier >= 2.0 && move3m >= 0.5 &&
-                    move1m >= 0.20 && move30s >= 0.05 &&
-                    pullbackFromHigh >= -0.60 && move3m <= 4.0
+                val early = volumeMultiplier >= 2.0 && move1m in 0.20..1.30 &&
+                    move30s >= 0.08 && pullbackFromHigh >= -0.35 &&
+                    move3m in 0.0..2.5 && dayChange <= 12.0 && breakout
+                val accelerating = volumeMultiplier >= 1.8 && move3m in 0.25..2.5 &&
+                    move1m in 0.20..1.30 && move30s >= 0.08 &&
+                    pullbackFromHigh >= -0.35 && dayChange <= 12.0 && breakout
                 if (losingMomentum || (!early && !accelerating)) continue
                 val confirmed = move3m >= 1.0 && move1m >= 0.4 &&
                     move30s >= 0.10 && volumeMultiplier >= 2.5 && breakout
@@ -305,13 +320,15 @@ private class MarketScanner(
                     }
                 }
                 // Refresh the visible candidate list continuously while retaining candidates briefly.
-                candidateTracks.entries.removeAll { now - it.value.lastSeen > 300_000L }
+                // Keep a signal visible briefly, but do not leave stale/finished pumps on screen.
+                candidateTracks.entries.removeAll { now - it.value.lastSeen > 90_000L }
                 val pumpResult = candidateTracks.values
                     .filter { it.hits >= 2 }
                     .sortedWith(compareByDescending<CandidateTrack> { it.signal.score }.thenByDescending { it.hits })
                     .take(20)
                     .map { it.signal }
                 val longResult = longFound
+                    .distinctBy { it.symbol }
                     .sortedByDescending { it.score }
                     .take(10)
                 // Automatic Telegram alerts are emitted from the scanner; the service applies per-coin cooldown.
