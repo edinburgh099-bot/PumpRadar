@@ -77,6 +77,7 @@ private object MarketState {
     var longSignals by mutableStateOf<List<Signal>>(emptyList())
     var status by mutableStateOf("Ожидаем данные Binance…")
     var tracked by mutableIntStateOf(0)
+    var intelResults by mutableStateOf<List<MarketIntel>>(emptyList())
 }
 
 class MainActivity : ComponentActivity() {
@@ -349,6 +350,8 @@ private class MarketScanner(
 
 class MarketMonitorService : Service() {
     private var scanner: MarketScanner? = null
+    private val intelAnalyzer = MarketIntelAnalyzer()
+    @Volatile private var lastIntelPoll = 0L
     private val alertCooldownMs = 10 * 60 * 1000L
 
     private fun sendSignalAlert(signal: Signal) {
@@ -411,6 +414,15 @@ class MarketMonitorService : Service() {
                     MarketState.pumpSignals = pumps
                     MarketState.longSignals = longs
                     MarketState.tracked = count
+                    val now = System.currentTimeMillis()
+                    if (now - lastIntelPoll >= 90_000L) {
+                        lastIntelPoll = now
+                        val symbols = (pumps + longs).map { it.symbol }.distinct().take(8)
+                        if (symbols.isNotEmpty()) Thread {
+                            val results = intelAnalyzer.analyze(symbols)
+                            MarketState.intelResults = results
+                        }.start()
+                    }
                 },
                 onStatus = { MarketState.status = it },
                 onSignal = { signal -> sendSignalAlert(signal) }
@@ -486,6 +498,7 @@ fun PumpRadarScreen() {
     val longSignals = MarketState.longSignals
     val status = MarketState.status
     val tracked = MarketState.tracked
+    val intelResults = MarketState.intelResults
     var autoScan by remember { mutableStateOf(true) }
     val prefs = remember { context.getSharedPreferences("pump_radar_settings", Context.MODE_PRIVATE) }
     var telegramToken by remember { mutableStateOf(prefs.getString("bot_token", "") ?: "") }
@@ -521,7 +534,7 @@ fun PumpRadarScreen() {
     )) {
         Column(Modifier.fillMaxSize().background(Color(0xFF0B1118)).verticalScroll(rememberScrollState()).padding(14.dp)) {
             Text("PUMP RADAR", fontSize = 26.sp, color = Color(0xFF35D07F))
-            Text("1.0 • Binance Spot • Pump + LONG radar • фон", color = Color.LightGray, fontSize = 12.sp)
+            Text("1.1 • Binance Spot • order flow + news • фон", color = Color.LightGray, fontSize = 12.sp)
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(if (autoScan) "Мониторинг рынка включён" else "Мониторинг выключен", color = Color.LightGray, fontSize = 12.sp)
@@ -540,6 +553,24 @@ fun PumpRadarScreen() {
             Text("ПЕРСПЕКТИВНЫЙ LONG • ${longSignals.size}", color = Color(0xFF35D07F), fontSize = 17.sp)
             Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 longSignals.forEach { s -> SignalCard(s) }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text("ПОТОК ПОКУПОК / ПРОДАЖ И НОВОСТИ", color = Color(0xFF65B9FF), fontSize = 16.sp)
+            Text("Публичные агрегированные сделки Binance (последние до 300 сделок на монету) + заголовки CoinDesk и Cointelegraph RSS. Проверка примерно раз в 90 секунд.", color = Color.LightGray, fontSize = 10.sp)
+            if (intelResults.isEmpty()) {
+                Text("Ожидаем кандидатов для проверки потока и новостей…", color = Color.Gray, fontSize = 11.sp)
+            } else {
+                intelResults.forEach { item ->
+                    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF151F2B))) {
+                        Column(Modifier.fillMaxWidth().padding(10.dp)) {
+                            Text(item.symbol, color = Color.White)
+                            Text("Покупатели-агрессоры: ${String.format(Locale.US, "%.1f", item.buyRatio * 100)}% • продавцы-агрессоры: ${String.format(Locale.US, "%.1f", (1.0 - item.buyRatio) * 100)}%", color = if (item.buyRatio >= 0.55) Color(0xFF35D07F) else if (item.buyRatio <= 0.45) Color(0xFFFF8B8B) else Color.LightGray, fontSize = 11.sp)
+                            Text("Оборот покупок: ${String.format(Locale.US, "%.0f", item.buyQuote)} USDT • продаж: ${String.format(Locale.US, "%.0f", item.sellQuote)} USDT • сделок: ${item.tradeCount}", color = Color.LightGray, fontSize = 10.sp)
+                            Text("Совпадений в новостях: ${item.newsCount} • тональность по ключевым словам: ${if (item.sentiment > 0) "позитивная" else if (item.sentiment < 0) "негативная" else "нейтральная / неясная"}", color = Color(0xFFB9C7D5), fontSize = 10.sp)
+                            item.headlines.take(3).forEach { headline -> Text("• $headline", color = Color.Gray, fontSize = 10.sp) }
+                        }
+                    }
+                }
             }
             Spacer(Modifier.height(8.dp))
             Text("TELEGRAM • проверка связи", color = Color.White, fontSize = 15.sp)
@@ -584,7 +615,7 @@ fun PumpRadarScreen() {
                 ) { Text("ПРОВЕРИТЬ") }
             }
             Text(telegramStatus, color = Color(0xFFB9C7D5), fontSize = 11.sp)
-            Text("LONG-рейтинг пока предварительный: ликвидность, число сделок, 24ч динамика и краткосрочный импульс. Направленный поток покупок/продаж и анализ новостей будут подключены следующим этапом; высокий балл не гарантирует рост.", color = Color(0xFFFFC66D), fontSize = 10.sp)
+            Text("Поток показывает долю агрессивных покупок/продаж только в последних полученных сделках, а не весь рынок. Новости ищутся по тикеру в двух RSS-источниках; совпадение не доказывает влияние новости на цену. Данные могут быть неполными, сигналы не являются гарантией роста.", color = Color(0xFFFFC66D), fontSize = 10.sp)
         }
     }
 }
