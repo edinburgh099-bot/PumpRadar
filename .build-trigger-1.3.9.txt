@@ -1,0 +1,1 @@
+Trigger PumpRadar 1.3.9 debug APK build.
