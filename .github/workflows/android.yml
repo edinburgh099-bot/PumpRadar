@@ -26,7 +26,7 @@ jobs:
           assert s.count(old1) == 1, "Expected exactly one first qualityScore constructor argument"
           assert s.count(old2) == 1, "Expected exactly one second qualityScore constructor argument"
           s = s.replace(old1, "dayTrades, quote1m, move1m, preparationQualityScore,")
-          s = s.replace(old2, "move1m, 0, preparationQualityScore,")
+          s = s.replace(old2, "move1m, 0, preparationQualityScore, move1m,")
           p.write_text(s)
           print("Patched Signal constructor to use the calculated preparationQualityScore.")
           PY
