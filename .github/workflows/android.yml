@@ -53,6 +53,17 @@ jobs:
         run: |
           test -s /tmp/pumpradar-src/PumpRadar/app/build/outputs/apk/debug/app-debug.apk
           ls -lh /tmp/pumpradar-src/PumpRadar/app/build/outputs/apk/debug/app-debug.apk
+      - name: Package corrected source
+        run: |
+          cd /tmp/pumpradar-src
+          zip -qr /tmp/PumpRadar-1.4.3-source-fixed.zip PumpRadar
+          test -s /tmp/PumpRadar-1.4.3-source-fixed.zip
+      - name: Upload corrected source
+        uses: actions/upload-artifact@v4
+        with:
+          name: PumpRadar-1.4.3-source-fixed
+          path: /tmp/PumpRadar-1.4.3-source-fixed.zip
+          if-no-files-found: error
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
