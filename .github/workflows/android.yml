@@ -17,6 +17,19 @@ jobs:
           unzip -o PumpRadar-source-v1.4.3.zip -d /tmp/pumpradar-src
           test -f /tmp/pumpradar-src/PumpRadar/settings.gradle.kts
           test -f /tmp/pumpradar-src/PumpRadar/app/build.gradle.kts
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("/tmp/pumpradar-src/PumpRadar/app/src/main/java/com/pumpradar/MainActivity.kt")
+          s = p.read_text()
+          old1 = "dayTrades, quote1m, move1m, qualityScore,"
+          old2 = "move1m, 0, qualityScore, move1m,"
+          assert s.count(old1) == 1, "Expected exactly one first qualityScore constructor argument"
+          assert s.count(old2) == 1, "Expected exactly one second qualityScore constructor argument"
+          s = s.replace(old1, "dayTrades, quote1m, move1m, preparationQualityScore,")
+          s = s.replace(old2, "move1m, 0, preparationQualityScore,")
+          p.write_text(s)
+          print("Patched Signal constructor to use the calculated preparationQualityScore.")
+          PY
           grep -q 'versionName = "1.4.3"' /tmp/pumpradar-src/PumpRadar/app/build.gradle.kts
           echo "---- MainActivity.kt references ----"
           grep -n -C 5 -E 'qualityScore|preparationQualityScore' /tmp/pumpradar-src/PumpRadar/app/src/main/java/com/pumpradar/MainActivity.kt || true
