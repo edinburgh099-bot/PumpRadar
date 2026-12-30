@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Verify and extract PumpRadar 1.4.3 source
+      - name: Verify and extract PumpRadar 1.4.4 source
         run: |
           test -s PumpRadar-source-v1.4.3.zip
           unzip -t PumpRadar-source-v1.4.3.zip
@@ -27,10 +27,20 @@ jobs:
           assert s.count(old2) == 1, "Expected exactly one second qualityScore constructor argument"
           s = s.replace(old1, "dayTrades, quote1m, move1m, preparationQualityScore,")
           s = s.replace(old2, "move1m, 0, preparationQualityScore, move1m,")
+          s = s.replace('it.signal.score >= 75', 'it.signal.score >= 85')
+          s = s.replace('signal.score >= 75 && (signal.stage', 'signal.score >= 85 && (signal.stage')
+          s = s.replace('1.3.9 • Binance Spot • подтверждённый импульс • LONG', '1.4.4 • Binance Spot • ранние сигналы • LONG')
           p.write_text(s)
-          print("Patched Signal constructor to use the calculated preparationQualityScore.")
+          g = Path("/tmp/pumpradar-src/PumpRadar/app/build.gradle.kts")
+          gs = g.read_text()
+          assert 'versionCode = 27' in gs and 'versionName = "1.4.3"' in gs
+          gs = gs.replace('versionCode = 27', 'versionCode = 28').replace('versionName = "1.4.3"', 'versionName = "1.4.4"')
+          g.write_text(gs)
+          assert s.count('it.signal.score >= 85') == 2
+          assert 'signal.score >= 85 && (signal.stage' in s
+          print("Applied 1.4.4: public lists and Telegram require score >=85; lower-score internal tracking remains.")
           PY
-          grep -q 'versionName = "1.4.3"' /tmp/pumpradar-src/PumpRadar/app/build.gradle.kts
+          grep -q 'versionName = "1.4.4"' /tmp/pumpradar-src/PumpRadar/app/build.gradle.kts
           echo "---- Signal declaration and constructor ----"
           grep -n -A55 -B5 -E 'data class Signal|class Signal' /tmp/pumpradar-src/PumpRadar/app/src/main/java/com/pumpradar/MainActivity.kt || true
           echo "---- Signal constructor call ----"
@@ -46,7 +56,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - name: Build PumpRadar 1.4.3 debug APK
+      - name: Build PumpRadar 1.4.4 debug APK
         working-directory: /tmp/pumpradar-src/PumpRadar
         run: gradle --no-daemon assembleDebug
       - name: Verify APK
@@ -56,17 +66,17 @@ jobs:
       - name: Package corrected source
         run: |
           cd /tmp/pumpradar-src
-          zip -qr /tmp/PumpRadar-1.4.3-source-fixed.zip PumpRadar
-          test -s /tmp/PumpRadar-1.4.3-source-fixed.zip
+          zip -qr /tmp/PumpRadar-1.4.4-source.zip PumpRadar
+          test -s /tmp/PumpRadar-1.4.4-source.zip
       - name: Upload corrected source
         uses: actions/upload-artifact@v4
         with:
-          name: PumpRadar-1.4.3-source-fixed
-          path: /tmp/PumpRadar-1.4.3-source-fixed.zip
+          name: PumpRadar-1.4.4-source
+          path: /tmp/PumpRadar-1.4.4-source.zip
           if-no-files-found: error
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: PumpRadar-1.4.3-debug
+          name: PumpRadar-1.4.4-debug
           path: /tmp/pumpradar-src/PumpRadar/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
