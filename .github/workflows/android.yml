@@ -18,6 +18,8 @@ jobs:
           test -f /tmp/pumpradar-src/PumpRadar/settings.gradle.kts
           test -f /tmp/pumpradar-src/PumpRadar/app/build.gradle.kts
           grep -q 'versionName = "1.4.3"' /tmp/pumpradar-src/PumpRadar/app/build.gradle.kts
+          echo "---- MainActivity.kt references ----"
+          grep -n -C 5 -E 'qualityScore|preparationQualityScore' /tmp/pumpradar-src/PumpRadar/app/src/main/java/com/pumpradar/MainActivity.kt || true
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
