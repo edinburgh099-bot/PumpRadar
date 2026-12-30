@@ -31,6 +31,10 @@ jobs:
           print("Patched Signal constructor to use the calculated preparationQualityScore.")
           PY
           grep -q 'versionName = "1.4.3"' /tmp/pumpradar-src/PumpRadar/app/build.gradle.kts
+          echo "---- Signal declaration and constructor ----"
+          grep -n -A55 -B5 -E 'data class Signal|class Signal' /tmp/pumpradar-src/PumpRadar/app/src/main/java/com/pumpradar/MainActivity.kt || true
+          echo "---- Signal constructor call ----"
+          grep -n -A18 -B4 'found.add(Signal(' /tmp/pumpradar-src/PumpRadar/app/src/main/java/com/pumpradar/MainActivity.kt || true
           echo "---- MainActivity.kt references ----"
           grep -n -C 5 -E 'qualityScore|preparationQualityScore' /tmp/pumpradar-src/PumpRadar/app/src/main/java/com/pumpradar/MainActivity.kt || true
           echo "---- MainActivity.kt lines 790-900 ----"
