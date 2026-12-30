@@ -20,6 +20,8 @@ jobs:
           grep -q 'versionName = "1.4.3"' /tmp/pumpradar-src/PumpRadar/app/build.gradle.kts
           echo "---- MainActivity.kt references ----"
           grep -n -C 5 -E 'qualityScore|preparationQualityScore' /tmp/pumpradar-src/PumpRadar/app/src/main/java/com/pumpradar/MainActivity.kt || true
+          echo "---- MainActivity.kt lines 790-900 ----"
+          sed -n "790,900p" /tmp/pumpradar-src/PumpRadar/app/src/main/java/com/pumpradar/MainActivity.kt
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
