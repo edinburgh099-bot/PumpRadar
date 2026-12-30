@@ -10,8 +10,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Extract PumpRadar 1.4.0 source
-        run: unzip -o PumpRadar-source-v1.4.0.zip -d /tmp/pumpradar-src
+      - name: Verify and extract PumpRadar 1.4.2 source
+        run: |
+          test -s PumpRadar-source-v1.4.2.zip
+          unzip -t PumpRadar-source-v1.4.2.zip
+          unzip -o PumpRadar-source-v1.4.2.zip -d /tmp/pumpradar-src
+          test -f /tmp/pumpradar-src/PumpRadar/settings.gradle.kts
+          test -f /tmp/pumpradar-src/PumpRadar/app/build.gradle.kts
+          grep -q 'versionName = "1.4.2"' /tmp/pumpradar-src/PumpRadar/app/build.gradle.kts
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -19,12 +25,16 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - name: Build debug APK
+      - name: Build PumpRadar 1.4.2 debug APK
         working-directory: /tmp/pumpradar-src/PumpRadar
         run: gradle --no-daemon assembleDebug
+      - name: Verify APK
+        run: |
+          test -s /tmp/pumpradar-src/PumpRadar/app/build/outputs/apk/debug/app-debug.apk
+          ls -lh /tmp/pumpradar-src/PumpRadar/app/build/outputs/apk/debug/app-debug.apk
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: PumpRadar-1.4.0-debug
+          name: PumpRadar-1.4.2-debug
           path: /tmp/pumpradar-src/PumpRadar/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
