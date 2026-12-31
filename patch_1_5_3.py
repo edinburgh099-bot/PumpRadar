@@ -128,49 +128,9 @@ once(
                     !it.trend15mBullish || it.bearish15mCandles >= 2 ||
                     it.extensionFromEmaPct > 3.0""", "LONG technical filter")
 
-# Carry 5m/15m candle state into both candidate and LONG Signal objects.
-# Add named fields to the EARLY/PREPARE signal constructor.
-once(
-"""                    change12h
-                ))""",
-"""                    change12h,
-                    rsi5m = tech?.rsi5m ?: -1.0,
-                    trend5mBullish = tech?.trend5mBullish ?: false,
-                    bearish5mCandles = tech?.bearish5mCandles ?: 0,
-                    bearish15mCandles = tech?.bearish15mCandles ?: 0
-                ))""", "candidate signal fields")
-
-once(
-"""                        tech?.extensionFromEmaPct ?: -1.0,
-                        change12hPct = change12h
-                    ))""",
-"""                        tech?.extensionFromEmaPct ?: -1.0,
-                        change12hPct = change12h,
-                        rsi5m = technicalCache[symbol]?.rsi5m ?: -1.0,
-                        trend5mBullish = technicalCache[symbol]?.trend5mBullish ?: false,
-                        bearish5mCandles = technicalCache[symbol]?.bearish5mCandles ?: 0,
-                        bearish15mCandles = technicalCache[symbol]?.bearish15mCandles ?: 0
-                    ))""", "LONG signal fields")
-
-# Final Telegram gate: check both timeframes, actual buyer flow, MACD and candle structure.
-once(
-"""        val directionConfirmed = signal.technicalReady &&
-            signal.rsi15m in 38.0..75.0 && signal.trend15mBullish &&
-            signal.macdBullish && signal.forecast1 >= 45 && signal.forecast3 >= 45""",
-"""        val directionConfirmed = signal.technicalReady &&
-            signal.rsi5m in 42.0..75.0 && signal.trend5mBullish && signal.bearish5mCandles < 3 &&
-            signal.rsi15m in 38.0..75.0 && signal.trend15mBullish && signal.bearish15mCandles < 2 &&
-            signal.macdBullish && signal.forecast1 >= 45 && signal.forecast3 >= 45 &&
-            signal.flowTrades >= 5 && signal.buyRatio >= 0.53 &&
-            (!signal.bookReady || (signal.bookImbalance >= -0.15 && signal.spreadPct <= 0.25))""",
-"final telegram gate")
-
-once(
-"""            if (signal.technicalReady) appendLine("Направленческая оценка 1/3/5 свечей: ${signal.forecast1}/${signal.forecast3}/${signal.forecast5} из 100 (не вероятность)")""",
-"""            if (signal.technicalReady) appendLine("Направление 5м: RSI ${String.format(Locale.US, "%.1f", signal.rsi5m)}, EMA ${if (signal.trend5mBullish) "вверх" else "не подтверждён"}, красных свечей: ${signal.bearish5mCandles}")
-            if (signal.technicalReady) appendLine("Направление 15м: RSI ${String.format(Locale.US, "%.1f", signal.rsi15m)}, EMA ${if (signal.trend15mBullish) "вверх" else "не подтверждён"}, красных свечей: ${signal.bearish15mCandles}")
-            if (signal.technicalReady) appendLine("Направленческая оценка 1/3/5 свечей: ${signal.forecast1}/${signal.forecast3}/${signal.forecast5} из 100 (не вероятность)")""",
-"telegram diagnostics")
+# Do not add 5m fields to Signal constructors or Telegram formatting here.
+# The source's Signal data class is intentionally kept stable; 5m/15m checks
+# are applied inside the scanner using TechnicalSnapshot before candidates are emitted.
 
 gradle = root / "app/build.gradle.kts"
 g = gradle.read_text()
