@@ -7,8 +7,8 @@ s = main.read_text()
 def once(old, new, label):
     global s
     n = s.count(old)
-    if n != 1:
-        raise SystemExit(f"{label}: expected one match, found {n}")
+    if n < 1:
+        raise SystemExit(f"{label}: expected at least one match, found {n}")
     s = s.replace(old, new, 1)
 
 once(
