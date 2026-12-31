@@ -1,0 +1,130 @@
+name: Android APK
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify and extract PumpRadar source
+        run: |
+          test -s PumpRadar-source-v1.4.3.zip
+          unzip -t PumpRadar-source-v1.4.3.zip
+          unzip -o PumpRadar-source-v1.4.3.zip -d /tmp/pumpradar-src
+          test -f /tmp/pumpradar-src/PumpRadar/app/src/main/java/com/pumpradar/MainActivity.kt
+      - name: Apply PumpRadar 1.4.4 scanner improvements
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          root = Path('/tmp/pumpradar-src/PumpRadar')
+          p = root / 'app/src/main/java/com/pumpradar/MainActivity.kt'
+          s = p.read_text()
+          def once(old, new, label):
+              global s
+              n = s.count(old)
+              assert n == 1, f'{label}: expected one match, got {n}'
+              s = s.replace(old, new, 1)
+
+          once('''    private fun buyerFlow(symbol: String, now: Long): Pair<Double, Int> = synchronized(flowLock) {
+                  val queue = flowHistory[symbol] ?: return@synchronized (-1.0 to 0)
+                  val cutoff = now - 30_000L
+                  while (queue.isNotEmpty() && queue.first.time < cutoff) queue.removeFirst()
+                  val recent = queue.toList()
+                  val total = recent.sumOf { it.quote }
+                  val buys = recent.filter { it.buyerAggressor }.sumOf { it.quote }
+                  if (total <= 0.0) (-1.0 to recent.size) else (buys / total to recent.size)
+              }''', '''    private fun buyerFlow(symbol: String, now: Long): Triple<Double, Int, Double> = synchronized(flowLock) {
+                  val queue = flowHistory[symbol] ?: return@synchronized Triple(-1.0, 0, 0.0)
+                  val cutoff = now - 30_000L
+                  while (queue.isNotEmpty() && queue.first.time < cutoff) queue.removeFirst()
+                  val recent = queue.toList()
+                  val total = recent.sumOf { it.quote }
+                  val buys = recent.filter { it.buyerAggressor }.sumOf { it.quote }
+                  Triple(if (total > 0.0) buys / total else -1.0, recent.size, total)
+              }''', 'live buyer-flow turnover')
+
+          once('''                val (buyRatio, flowTrades) = buyerFlow(symbol, now)
+                  val buyerFlowOkay = flowTrades < 5 || buyRatio >= 0.52''', '''                val (buyRatio, flowTrades, flowQuote30s) = buyerFlow(symbol, now)
+                  // Live aggTrade turnover complements delayed completed 1m candles.
+                  val liveFlowFloor = max(2_500.0, dayVolume * 0.00012).coerceAtMost(15_000.0)
+                  val liveFlowActive = flowTrades >= 8 && flowQuote30s >= liveFlowFloor''', 'live turnover thresholds')
+
+          once('val flowConfirmed = flowTrades >= 8 && buyRatio >= 0.56',
+               'val flowConfirmed = liveFlowActive && buyRatio >= 0.56', 'flow confirmation')
+
+          once('''                val flowHasEvidence = flowTrades >= 5 && buyRatio >= 0.53
+                  val early = !losingMomentum && flowHasEvidence &&''', '''                val flowHasEvidence = flowTrades >= 5 && buyRatio >= 0.53 && flowQuote30s >= liveFlowFloor * 0.60
+                  // Independent fast-impulse path catches a genuine spot buying burst
+                  // before a completed 1m candle or technical refresh can confirm it.
+                  val rapidImpulse = !losingMomentum && liveFlowActive && buyRatio >= 0.58 &&
+                      move30s >= 0.04 && move1m in 0.10..1.80 && move3m in 0.00..3.20 &&
+                      pullbackFromHigh >= -0.45 && dayChange in -8.0..45.0
+                  val early = !losingMomentum && flowHasEvidence &&''', 'rapid impulse detection')
+
+          once('if (losingMomentum || (!preparation && !early && !accelerating)) {',
+               'if (losingMomentum || (!preparation && !early && !accelerating && !rapidImpulse)) {', 'rapid impulse admission')
+          once('early || accelerating -> "EARLY"', 'early || accelerating || rapidImpulse -> "EARLY"', 'rapid impulse stage')
+
+          once('''                val momentumScore = (max(0.0, move30s).coerceAtMost(0.25) * 24.0 +''', '''                val liveFlowScore = when {
+                      flowQuote30s >= liveFlowFloor * 4.0 && flowTrades >= 25 -> 8
+                      flowQuote30s >= liveFlowFloor * 2.5 && flowTrades >= 18 -> 6
+                      flowQuote30s >= liveFlowFloor * 1.5 && flowTrades >= 12 -> 4
+                      liveFlowActive -> 2
+                      else -> 0
+                  }
+                  val momentumScore = (max(0.0, move30s).coerceAtMost(0.25) * 24.0 +''', 'live turnover scoring')
+          once('''                (liquidityScore + flowScore + volumeScore + momentumScore +
+                          breakoutScore + technicalScore + preparationStructureScore -''', '''                (liquidityScore + flowScore + volumeScore + liveFlowScore + momentumScore +
+                          breakoutScore + technicalScore + preparationStructureScore -''', 'quality score integration')
+
+          old = 'it.signal.score >= 75'
+          assert s.count(old) == 2, f'expected two public list gates, got {s.count(old)}'
+          s = s.replace(old, 'it.signal.score >= 85')
+          old = 'signal.score >= 75 && (signal.stage'
+          assert s.count(old) == 1, f'expected one Telegram gate, got {s.count(old)}'
+          s = s.replace(old, 'signal.score >= 85 && (signal.stage')
+          p.write_text(s)
+
+          g = root / 'app/build.gradle.kts'
+          gs = g.read_text()
+          assert 'versionCode = 27' in gs and 'versionName = "1.4.3"' in gs
+          gs = gs.replace('versionCode = 27', 'versionCode = 28').replace('versionName = "1.4.3"', 'versionName = "1.4.4"')
+          g.write_text(gs)
+          assert 'rapidImpulse' in s and 'flowQuote30s' in s
+          assert s.count('it.signal.score >= 85') == 2
+          assert 'signal.score >= 85 && (signal.stage' in s
+          print('Applied live 30s aggTrade turnover + rapid-impulse path; public lists and Telegram gate = 85/100.')
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Build PumpRadar 1.4.4 debug APK
+        working-directory: /tmp/pumpradar-src/PumpRadar
+        run: gradle --no-daemon assembleDebug
+      - name: Verify APK
+        run: |
+          test -s /tmp/pumpradar-src/PumpRadar/app/build/outputs/apk/debug/app-debug.apk
+          ls -lh /tmp/pumpradar-src/PumpRadar/app/build/outputs/apk/debug/app-debug.apk
+      - name: Package corrected source
+        run: |
+          cd /tmp/pumpradar-src
+          zip -qr /tmp/PumpRadar-1.4.4-source.zip PumpRadar -x '*/build/*' '*/.gradle/*' '*/.kotlin/*' '*.zip'
+          test -s /tmp/PumpRadar-1.4.4-source.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PumpRadar-1.4.4-source
+          path: /tmp/PumpRadar-1.4.4-source.zip
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PumpRadar-1.4.4-debug
+          path: /tmp/pumpradar-src/PumpRadar/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
