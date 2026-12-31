@@ -47,11 +47,11 @@ jobs:
                   Triple(if (total > 0.0) buys / total else -1.0, recent.size, total)
               }''', 'live buyer-flow turnover')
 
-          once('''                val (buyRatio, flowTrades) = buyerFlow(symbol, now)
-                  val buyerFlowOkay = flowTrades < 5 || buyRatio >= 0.52''', '''                val (buyRatio, flowTrades, flowQuote30s) = buyerFlow(symbol, now)
-                  // Live aggTrade turnover complements delayed completed 1m candles.
-                  val liveFlowFloor = max(2_500.0, dayVolume * 0.00012).coerceAtMost(15_000.0)
-                  val liveFlowActive = flowTrades >= 8 && flowQuote30s >= liveFlowFloor''', 'live turnover thresholds')
+          once('''val (buyRatio, flowTrades) = buyerFlow(symbol, now)
+                          val buyerFlowOkay = flowTrades < 5 || buyRatio >= 0.52''', '''val (buyRatio, flowTrades, flowQuote30s) = buyerFlow(symbol, now)
+                          // Live aggTrade turnover complements delayed completed 1m candles.
+                          val liveFlowFloor = max(2_500.0, dayVolume * 0.00012).coerceAtMost(15_000.0)
+                          val liveFlowActive = flowTrades >= 8 && flowQuote30s >= liveFlowFloor''', 'live turnover thresholds')
 
           once('val flowConfirmed = flowTrades >= 8 && buyRatio >= 0.56',
                'val flowConfirmed = liveFlowActive && buyRatio >= 0.56', 'flow confirmation')
