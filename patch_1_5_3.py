@@ -129,11 +129,6 @@ once(
                     it.extensionFromEmaPct > 3.0""", "LONG technical filter")
 
 # Carry 5m/15m candle state into both candidate and LONG Signal objects.
-once(
-"""                        tech?.extensionFromEmaPct ?: -1.0,
-                        if (book != null) bookImbalance""",
-"""                        tech?.extensionFromEmaPct ?: -1.0,
-                        if (book != null) bookImbalance""", "signal positional anchor")
 # Add named fields to the EARLY/PREPARE signal constructor.
 once(
 """                    change12h
