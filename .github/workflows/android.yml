@@ -56,14 +56,14 @@ jobs:
           once('val flowConfirmed = flowTrades >= 8 && buyRatio >= 0.56',
                'val flowConfirmed = liveFlowActive && buyRatio >= 0.56', 'flow confirmation')
 
-          once('''                val flowHasEvidence = flowTrades >= 5 && buyRatio >= 0.53
-                  val early = !losingMomentum && flowHasEvidence &&''', '''                val flowHasEvidence = flowTrades >= 5 && buyRatio >= 0.53 && flowQuote30s >= liveFlowFloor * 0.60
-                  // Independent fast-impulse path catches a genuine spot buying burst
-                  // before a completed 1m candle or technical refresh can confirm it.
-                  val rapidImpulse = !losingMomentum && liveFlowActive && buyRatio >= 0.58 &&
-                      move30s >= 0.04 && move1m in 0.10..1.80 && move3m in 0.00..3.20 &&
-                      pullbackFromHigh >= -0.45 && dayChange in -8.0..45.0
-                  val early = !losingMomentum && flowHasEvidence &&''', 'rapid impulse detection')
+          once('''val flowHasEvidence = flowTrades >= 5 && buyRatio >= 0.53
+                          val early = !losingMomentum && flowHasEvidence &&''', '''val flowHasEvidence = flowTrades >= 5 && buyRatio >= 0.53 && flowQuote30s >= liveFlowFloor * 0.60
+                          // Independent fast-impulse path catches a genuine spot buying burst
+                          // before a completed 1m candle or technical refresh can confirm it.
+                          val rapidImpulse = !losingMomentum && liveFlowActive && buyRatio >= 0.58 &&
+                              move30s >= 0.04 && move1m in 0.10..1.80 && move3m in 0.00..3.20 &&
+                              pullbackFromHigh >= -0.45 && dayChange in -8.0..45.0
+                          val early = !losingMomentum && flowHasEvidence &&''', 'rapid impulse detection')
 
           once('if (losingMomentum || (!preparation && !early && !accelerating)) {',
                'if (losingMomentum || (!preparation && !early && !accelerating && !rapidImpulse)) {', 'rapid impulse admission')
