@@ -17,8 +17,10 @@ jobs:
           unzip -o PumpRadar-1.5.1-source.zip -d /tmp/pumpradar-src
           test -f /tmp/pumpradar-src/PumpRadar/app/src/main/java/com/pumpradar/MainActivity.kt
           grep -q 'versionName = "1.5.1"' /tmp/pumpradar-src/PumpRadar/app/build.gradle.kts
-      - name: Apply PumpRadar 1.5.2 trend and alert safeguards
+      - name: Apply PumpRadar 1.5.2 safeguards
         run: python3 patch_1_5_2.py
+      - name: Apply PumpRadar 1.5.3 5m and 15m candle safeguards
+        run: python3 patch_1_5_3.py
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -26,7 +28,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - name: Build PumpRadar 1.5.2 debug APK
+      - name: Build PumpRadar 1.5.3 debug APK
         working-directory: /tmp/pumpradar-src/PumpRadar
         run: gradle --no-daemon assembleDebug
       - name: Verify APK
@@ -36,15 +38,15 @@ jobs:
       - name: Package source
         run: |
           cd /tmp/pumpradar-src
-          zip -qr /tmp/PumpRadar-1.5.2-source.zip PumpRadar -x '*/build/*' '*/.gradle/*' '*/.kotlin/*' '*.zip'
-          test -s /tmp/PumpRadar-1.5.2-source.zip
+          zip -qr /tmp/PumpRadar-1.5.3-source.zip PumpRadar -x '*/build/*' '*/.gradle/*' '*/.kotlin/*' '*.zip'
+          test -s /tmp/PumpRadar-1.5.3-source.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: PumpRadar-1.5.2-source
-          path: /tmp/PumpRadar-1.5.2-source.zip
+          name: PumpRadar-1.5.3-source
+          path: /tmp/PumpRadar-1.5.3-source.zip
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
-          name: PumpRadar-1.5.2-debug
+          name: PumpRadar-1.5.3-debug
           path: /tmp/pumpradar-src/PumpRadar/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
