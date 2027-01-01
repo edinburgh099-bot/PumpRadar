@@ -10,23 +10,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Verify and extract PumpRadar 1.5.7 source
+      - name: Verify and extract PumpRadar 1.5.8 source
         run: |
-          test -s PumpRadar-1.5.7-source.zip
-          unzip -t PumpRadar-1.5.7-source.zip
-          unzip -o PumpRadar-1.5.7-source.zip -d /tmp/pumpradar-src
+          test -s PumpRadar-1.5.8-source.zip
+          unzip -t PumpRadar-1.5.8-source.zip
+          unzip -o PumpRadar-1.5.8-source.zip -d /tmp/pumpradar-src
           test -f /tmp/pumpradar-src/PumpRadar/app/build.gradle.kts
           test -f /tmp/pumpradar-src/PumpRadar/app/src/main/java/com/pumpradar/MainActivity.kt
-      - name: Fix ADX field reference
-        run: |
-          FILE=/tmp/pumpradar-src/PumpRadar/app/src/main/java/com/pumpradar/MainActivity.kt
-          # Signal exposes adx14; the UI incorrectly referenced a non-existent s.adx property.
-          sed -i 's/s\.adx\b/s.adx14/g' "$FILE"
-          if grep -nE 's\.adx([^0-9A-Za-z_]|$)' "$FILE"; then
-            echo "Unresolved s.adx reference remains"
-            exit 1
-          fi
-          grep -n 'ADX' "$FILE" | tail -5
+          grep -q 'versionName = "1.5.8"' /tmp/pumpradar-src/PumpRadar/app/build.gradle.kts
+          grep -q 'stage = "SPIKE"' /tmp/pumpradar-src/PumpRadar/app/src/main/java/com/pumpradar/MainActivity.kt
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -34,21 +26,21 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - name: Build PumpRadar 1.5.7 debug APK
+      - name: Build PumpRadar 1.5.8 debug APK
         working-directory: /tmp/pumpradar-src/PumpRadar
         run: gradle --no-daemon assembleDebug
-      - name: Verify APK and package fixed sources
+      - name: Verify APK and package sources
         run: |
           APK=/tmp/pumpradar-src/PumpRadar/app/build/outputs/apk/debug/app-debug.apk
           test -s "$APK"
           ls -lh "$APK"
           cd /tmp/pumpradar-src
-          zip -qr /tmp/PumpRadar-1.5.7-source-fixed.zip PumpRadar
-          test -s /tmp/PumpRadar-1.5.7-source-fixed.zip
+          zip -qr /tmp/PumpRadar-1.5.8-source-built.zip PumpRadar
+          test -s /tmp/PumpRadar-1.5.8-source-built.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: PumpRadar-1.5.7-fixed
+          name: PumpRadar-1.5.8
           path: |
             /tmp/pumpradar-src/PumpRadar/app/build/outputs/apk/debug/app-debug.apk
-            /tmp/PumpRadar-1.5.7-source-fixed.zip
+            /tmp/PumpRadar-1.5.8-source-built.zip
           if-no-files-found: error
