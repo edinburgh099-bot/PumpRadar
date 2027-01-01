@@ -17,8 +17,16 @@ jobs:
           unzip -o PumpRadar-1.5.7-source.zip -d /tmp/pumpradar-src
           test -f /tmp/pumpradar-src/PumpRadar/app/build.gradle.kts
           test -f /tmp/pumpradar-src/PumpRadar/app/src/main/java/com/pumpradar/MainActivity.kt
-          echo "---- ADX references ----"
-          grep -n -i -C 6 'adx' /tmp/pumpradar-src/PumpRadar/app/src/main/java/com/pumpradar/MainActivity.kt || true
+      - name: Fix ADX field reference
+        run: |
+          FILE=/tmp/pumpradar-src/PumpRadar/app/src/main/java/com/pumpradar/MainActivity.kt
+          # Signal exposes adx14; the UI incorrectly referenced a non-existent s.adx property.
+          sed -i 's/s\.adx\b/s.adx14/g' "$FILE"
+          if grep -nE 's\.adx([^0-9A-Za-z_]|$)' "$FILE"; then
+            echo "Unresolved s.adx reference remains"
+            exit 1
+          fi
+          grep -n 'ADX' "$FILE" | tail -5
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -29,12 +37,18 @@ jobs:
       - name: Build PumpRadar 1.5.7 debug APK
         working-directory: /tmp/pumpradar-src/PumpRadar
         run: gradle --no-daemon assembleDebug
-      - name: Verify APK
+      - name: Verify APK and package fixed sources
         run: |
-          test -s /tmp/pumpradar-src/PumpRadar/app/build/outputs/apk/debug/app-debug.apk
-          ls -lh /tmp/pumpradar-src/PumpRadar/app/build/outputs/apk/debug/app-debug.apk
+          APK=/tmp/pumpradar-src/PumpRadar/app/build/outputs/apk/debug/app-debug.apk
+          test -s "$APK"
+          ls -lh "$APK"
+          cd /tmp/pumpradar-src
+          zip -qr /tmp/PumpRadar-1.5.7-source-fixed.zip PumpRadar
+          test -s /tmp/PumpRadar-1.5.7-source-fixed.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: PumpRadar-1.5.7-debug
-          path: /tmp/pumpradar-src/PumpRadar/app/build/outputs/apk/debug/app-debug.apk
+          name: PumpRadar-1.5.7-fixed
+          path: |
+            /tmp/pumpradar-src/PumpRadar/app/build/outputs/apk/debug/app-debug.apk
+            /tmp/PumpRadar-1.5.7-source-fixed.zip
           if-no-files-found: error
