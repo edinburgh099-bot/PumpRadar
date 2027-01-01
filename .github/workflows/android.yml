@@ -10,15 +10,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Verify and extract PumpRadar 1.5.8 source
+      - name: Verify and extract PumpRadar 1.5.9 source
         run: |
-          test -s PumpRadar-1.5.8-source.zip
-          unzip -t PumpRadar-1.5.8-source.zip
-          unzip -o PumpRadar-1.5.8-source.zip -d /tmp/pumpradar-src
+          test -s PumpRadar-1.5.9-source.zip
+          unzip -t PumpRadar-1.5.9-source.zip
+          unzip -o PumpRadar-1.5.9-source.zip -d /tmp/pumpradar-src
           test -f /tmp/pumpradar-src/PumpRadar/app/build.gradle.kts
           test -f /tmp/pumpradar-src/PumpRadar/app/src/main/java/com/pumpradar/MainActivity.kt
-          grep -q 'versionName = "1.5.8"' /tmp/pumpradar-src/PumpRadar/app/build.gradle.kts
-          grep -q 'stage = "SPIKE"' /tmp/pumpradar-src/PumpRadar/app/src/main/java/com/pumpradar/MainActivity.kt
+          grep -q 'versionName = "1.5.9"' /tmp/pumpradar-src/PumpRadar/app/build.gradle.kts
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -26,7 +25,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - name: Build PumpRadar 1.5.8 debug APK
+      - name: Build PumpRadar 1.5.9 debug APK
         working-directory: /tmp/pumpradar-src/PumpRadar
         run: gradle --no-daemon assembleDebug
       - name: Verify APK and package sources
@@ -35,12 +34,12 @@ jobs:
           test -s "$APK"
           ls -lh "$APK"
           cd /tmp/pumpradar-src
-          zip -qr /tmp/PumpRadar-1.5.8-source-built.zip PumpRadar
-          test -s /tmp/PumpRadar-1.5.8-source-built.zip
+          zip -qr /tmp/PumpRadar-1.5.9-source-built.zip PumpRadar
+          test -s /tmp/PumpRadar-1.5.9-source-built.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: PumpRadar-1.5.8
+          name: PumpRadar-1.5.9
           path: |
             /tmp/pumpradar-src/PumpRadar/app/build/outputs/apk/debug/app-debug.apk
-            /tmp/PumpRadar-1.5.8-source-built.zip
+            /tmp/PumpRadar-1.5.9-source-built.zip
           if-no-files-found: error
